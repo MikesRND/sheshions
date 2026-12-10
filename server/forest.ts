@@ -1,6 +1,40 @@
+import { existsSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 import { type Lineage, type Session, uuid } from '../shared/model.ts'
 
+// The explicit source survives CLI transcripts that only carry a copied grandparent marker.
+export function loadForkParents(state: string | undefined, sessions: Session[]) {
+  if (!state || !existsSync(state)) return
+  const db = new DatabaseSync(state, { readOnly: true })
+  try {
+    db.exec('PRAGMA busy_timeout=2000')
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('launches') WHERE name='record'").get()) return
+    const byId = new Map(sessions.map((s) => [s.provider + '/' + s.id, s]))
+    for (const row of db
+      .prepare(`
+      SELECT provider, session_id, json_extract(record, '$.target.fork.parentId') AS parent
+      FROM launches WHERE json_extract(record, '$.target.fork.parentId') IS NOT NULL
+    `)
+      .iterate()) {
+      const child = byId.get(row.provider + '/' + row.session_id)
+      if (child && typeof row.parent === 'string') {
+        child.evidence ??= []
+        child.evidence.push({
+          parent: row.parent,
+          child: child.id,
+          kind: 'fork',
+          source: 'Dashboard fork',
+          confidence: 'recorded'
+        })
+      }
+    }
+  } finally {
+    db.close()
+  }
+}
+
 function rank(e: Lineage) {
+  if (e.source === 'Dashboard fork') return -1
   if (e.source === 'thread_spawn_edges') return 0
   if (e.kind === 'subagent') return 1
   if (e.confidence === 'candidate') return e.source === 'forkedFrom' ? 5 : 6

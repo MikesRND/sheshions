@@ -1,16 +1,24 @@
 import { useEffect, useRef, useState } from 'react'
-import { aliasMaxLength, type Provider } from '../../shared/model.ts'
+import { aliasMaxLength, type Provider, type SessionRow } from '../../shared/model.ts'
 
-type LaunchRequest = { provider: Provider; directory: string; requestId: string; name?: string }
+type LaunchRequest = {
+  provider: Provider
+  directory: string
+  requestId: string
+  name?: string
+  parentId?: string
+}
 
 export function NewSession({
   initialProject,
   initialProvider,
+  parent,
   onClose,
   refresh
 }: {
   initialProject: string
   initialProvider: Provider
+  parent?: SessionRow
   onClose: () => void
   refresh: () => Promise<void>
 }) {
@@ -33,7 +41,7 @@ export function NewSession({
     let checks = 0
     async function check() {
       try {
-        const response = await fetch('/api/new', {
+        const response = await fetch(request?.parentId ? '/api/fork' : '/api/new', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-Sheshions': '1' },
           body: JSON.stringify(request),
@@ -56,8 +64,13 @@ export function NewSession({
           return
         }
         setPhase('finished')
-        if (result.error) setMessage(result.error)
-        else if (result.state === 'started')
+        if (result.error) {
+          const recovery =
+            request?.parentId && result.sessionId
+              ? ' If the child is listed, use Open on ' + result.sessionId + '.'
+              : ''
+          setMessage(result.error + recovery)
+        } else if (result.state === 'started')
           setMessage('CLI started. The session appears after the provider records it.')
         else if (result.state === 'ended')
           setMessage('The launch has ended. Any recorded session appears on refresh.')
@@ -78,29 +91,37 @@ export function NewSession({
 
   return (
     <dialog ref={dialog} className="new-session" aria-labelledby="new-session-title" onClose={onClose}>
-      <h2 id="new-session-title">New session</h2>
+      <h2 id="new-session-title">{parent ? 'Fork session' : 'New session'}</h2>
+      {parent && (
+        <p>
+          Fork from <strong>{parent.alias ?? parent.title}</strong> (
+          {parent.provider === 'claude' ? 'Claude' : 'Codex'}).
+        </p>
+      )}
       <form
         onSubmit={(e) => {
           e.preventDefault()
           if (phase !== 'editing' && phase !== 'unconfirmed') return
           setPhase('waiting')
           setMessage('Waiting for Windows Terminal…')
-          setRequest({ provider, directory, requestId, name: name.trim() || undefined })
+          setRequest({ provider, directory, requestId, name: name.trim() || undefined, parentId: parent?.id })
         }}
       >
+        {!parent && (
+          <label>
+            Provider
+            <select
+              disabled={phase !== 'editing'}
+              value={provider}
+              onChange={(e) => setProvider(e.target.value as Provider)}
+            >
+              <option value="claude">Claude</option>
+              <option value="codex">Codex</option>
+            </select>
+          </label>
+        )}
         <label>
-          Provider
-          <select
-            disabled={phase !== 'editing'}
-            value={provider}
-            onChange={(e) => setProvider(e.target.value as Provider)}
-          >
-            <option value="claude">Claude</option>
-            <option value="codex">Codex</option>
-          </select>
-        </label>
-        <label>
-          Project directory
+          {parent && !parent.directoryExists ? 'Replacement directory' : 'Project directory'}
           <input
             required
             disabled={phase !== 'editing'}
@@ -123,7 +144,7 @@ export function NewSession({
         <div className="actions">
           {phase !== 'finished' && (
             <button type="submit" disabled={phase === 'waiting'}>
-              {phase === 'unconfirmed' ? 'Check launch' : 'Start session'}
+              {phase === 'unconfirmed' ? 'Check launch' : parent ? 'Fork session' : 'Start session'}
             </button>
           )}
           <button type="button" onClick={() => dialog.current?.close()}>

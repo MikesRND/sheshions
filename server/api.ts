@@ -51,7 +51,8 @@ export function sessionApi(services: Services) {
         return json(res, 200, list)
       }
       const rename = req.url === '/api/alias'
-      const create = req.url === '/api/new'
+      const fork = req.url === '/api/fork'
+      const create = req.url === '/api/new' || fork
       if (req.method !== 'POST' || (!create && !rename && req.url !== '/api/open'))
         return json(res, 404, { error: 'Unknown endpoint' })
       if (req.headers.origin !== 'http://' + host || req.headers['x-sheshions'] !== '1')
@@ -68,15 +69,25 @@ export function sessionApi(services: Services) {
         )
           return json(res, 400, { error: 'Invalid provider or launch request.' })
         const { provider, directory, requestId } = input
+        const parentId = fork ? input.parentId : undefined
+        if (fork && (typeof parentId !== 'string' || !uuid.test(parentId)))
+          return json(res, 400, { error: 'Choose a valid parent session.' })
         if (input.name !== undefined && !validName(input.name)) return json(res, 400, { error: nameError })
         const name = input.name?.trim() || undefined
         // No await between lookup and insertion. Replays only observe the original launch, even after exit.
         const existing = launches.newSessionStatus(requestId)
         if (existing) {
-          if (existing.provider !== provider || existing.directory !== directory || existing.name !== name)
+          if (
+            existing.provider !== provider ||
+            existing.directory !== directory ||
+            existing.name !== name ||
+            existing.parentId !== parentId
+          )
             return json(res, 409, { error: 'This request already belongs to another launch.' })
           return json(res, 200, existing)
         }
+        const parent = fork ? catalog.find(provider, parentId) : undefined
+        if (fork && !parent) return json(res, 404, { error: 'Parent session unavailable. Refresh the list.' })
         if (!directoryExists(directory))
           return json(res, 400, { error: 'Choose an existing absolute WSL directory.' })
         const cli = services.cli(provider)
@@ -85,9 +96,10 @@ export function sessionApi(services: Services) {
           mode: 'new',
           cwd: directory,
           cli,
-          title: name ?? title,
+          title: name ?? (parent ? 'Fork of ' + (parent.alias ?? parent.title) : title),
           name,
           requestId,
+          fork: parent ? { parentId: parent.id, transcriptPath: parent.transcriptPath } : undefined,
           ...(provider === 'claude' ? { provider: 'claude', sessionId: randomUUID() } : { provider: 'codex' })
         }
         const token = launches.newSession(target)

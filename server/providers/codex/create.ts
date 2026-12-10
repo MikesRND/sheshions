@@ -2,11 +2,11 @@ import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { uuid } from '../../../shared/model.ts'
 
-export async function createNamedThread(
+export async function prepareThread(
   cli: string,
   cwd: string,
   env: NodeJS.ProcessEnv,
-  name: string,
+  options: { name?: string; parentId?: string },
   reserve: (id: string) => Promise<void>
 ): Promise<string> {
   const app = spawn(cli, ['app-server', '--listen', 'stdio://'], {
@@ -26,7 +26,7 @@ export async function createNamedThread(
   const lines = createInterface({ input: app.stdout })
   const replies = lines[Symbol.asyncIterator]()
   const timeout = setTimeout(() => {
-    failure = Error('Codex timed out while creating the named session.')
+    failure = Error('Codex timed out while preparing the session.')
     app.stdin.destroy()
     // The npm CLI launches a native child that inherits the pipes and owns the writer lock.
     if (app.pid) {
@@ -56,18 +56,24 @@ export async function createNamedThread(
   try {
     await call(1, 'initialize', { clientInfo: { name: 'sheshions', version: '1' } })
     send({ method: 'initialized' })
-    threadId = (await call(2, 'thread/start', { cwd, ephemeral: false }))?.thread?.id
-    if (typeof threadId !== 'string' || !uuid.test(threadId))
-      throw Error('Codex returned an invalid thread ID.')
+    const parent = options.parentId
+    const result = parent
+      ? await call(2, 'thread/fork', { threadId: parent, cwd, ephemeral: false })
+      : await call(2, 'thread/start', { cwd, ephemeral: false })
+    threadId = result?.thread?.id
+    if (typeof threadId !== 'string' || !uuid.test(threadId) || threadId === parent)
+      throw Error('Codex returned an invalid child thread ID.')
+    if (parent && result.thread.forkedFromId && result.thread.forkedFromId !== parent)
+      throw Error('Codex returned a fork of a different parent.')
     await reserve(threadId)
-    await call(3, 'thread/name/set', { threadId, name })
+    if (options.name) await call(3, 'thread/name/set', { threadId, name: options.name })
   } finally {
-    // Naming persists the empty thread. Release this writer before the terminal resumes it.
+    // Release the preparer's writer before the terminal resumes this thread.
     app.stdin.end()
     exitCode = await closed
     clearTimeout(timeout)
     lines.close()
   }
-  if (exitCode !== 0 || failure) throw failure ?? Error('Codex did not finish creating the named session.')
+  if (exitCode !== 0 || failure) throw failure ?? Error('Codex did not finish preparing the session.')
   return threadId
 }
