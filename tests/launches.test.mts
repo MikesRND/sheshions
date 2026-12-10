@@ -1,27 +1,41 @@
-import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Launches } from '../server/launches.ts'
-import type { ShimRequest, Target } from '../server/launches.ts'
+import test from 'node:test'
 import { environmentForCli, pathFingerprint, targetForShim, terminalArgs } from '../server/launcher.ts'
+import type { ShimRequest, Target } from '../server/launches.ts'
+import { Launches } from '../server/launches.ts'
 import { identify, isAlive, registeredSession, sessionPresence } from '../server/providers/claude/live.ts'
 
-const target: Target = { provider: 'claude', sessionId: '11111111-1111-4111-8111-111111111111',
-  title: 'example; "one"', cwd: '/tmp/project ; with spaces', cli: '/usr/bin/claude' }
+const target: Target = {
+  provider: 'claude',
+  sessionId: '11111111-1111-4111-8111-111111111111',
+  title: 'example; "one"',
+  cwd: '/tmp/project ; with spaces',
+  cli: '/usr/bin/claude'
+}
 const owner = { pid: 10, boot: 'boot', start: '1' }
 const child = { pid: 11, boot: 'boot', start: '2' }
 function setup(path = ':memory:', boot = 'boot') {
-  const living = new Map([[owner.pid, owner.start], [child.pid, child.start]])
+  const living = new Map([
+    [owner.pid, owner.start],
+    [child.pid, child.start]
+  ])
   const sessions = new Map<number, string>()
   const store = new Launches(path, {
-    boot, alive: id => id.boot === boot && living.get(id.pid) === id.start,
-    registered: id => sessions.get(id.pid),
-    presence: id => [...sessions.entries()].some(([pid, sid]) => sid === id && living.has(pid)) ? 'running' : 'absent',
-    codexPresence: () => 'absent',
+    boot,
+    alive: (id) => id.boot === boot && living.get(id.pid) === id.start,
+    registered: (id) => sessions.get(id.pid),
+    presence: (id) =>
+      [...sessions.entries()].some(([pid, sid]) => sid === id && living.has(pid)) ? 'running' : 'absent',
+    codexPresence: () => 'absent'
   })
-  const launch = (t = target) => { const { token } = store.request(t); assert.ok(token); return token }
+  const launch = (t = target) => {
+    const { token } = store.request(t)
+    assert.ok(token)
+    return token
+  }
   function report(token: string, event: ShimRequest['event'], extra: Partial<ShimRequest> = {}) {
     return store.report({ token, event, owner, claim: 'first-shim', ...extra })
   }
@@ -51,7 +65,8 @@ test('same-shim replay returns the same grant; a duplicate tab and its reports a
 test('Claude stays reserved from spawn through registration and owner loss, then reopens after exit', () => {
   const { store, living, sessions, launch, report } = setup()
   const token = launch()
-  report(token, 'claim'); report(token, 'started', { child, direct: true })
+  report(token, 'claim')
+  report(token, 'started', { child, direct: true })
   assert.deepEqual(store.request(target), { reason: 'Claude has started. Waiting for session registration.' })
   living.delete(owner.pid)
   assert.equal(store.request(target).token, undefined)
@@ -64,7 +79,8 @@ test('Claude stays reserved from spawn through registration and owner loss, then
 test('branching releases the original session; Open checks the new active session independently', () => {
   const { store, sessions, launch, report } = setup()
   const token = launch()
-  report(token, 'claim'); report(token, 'started', { child })
+  report(token, 'claim')
+  report(token, 'started', { child })
   sessions.set(child.pid, 'provisional-id')
   assert.equal(store.request(target).token, undefined)
   sessions.set(child.pid, target.sessionId)
@@ -87,9 +103,13 @@ test('refresh observes registration for every active launch without a per-row st
   const second = { ...target, sessionId: 'second-session' }
   const otherChild = { ...child, pid: 12 }
   living.set(otherChild.pid, otherChild.start)
-  for (const [session, process] of [[target, child], [second, otherChild]] as const) {
+  for (const [session, process] of [
+    [target, child],
+    [second, otherChild]
+  ] as const) {
     const token = launch(session)
-    report(token, 'claim'); report(token, 'started', { child: process, direct: true })
+    report(token, 'claim')
+    report(token, 'started', { child: process, direct: true })
   }
   sessions.set(child.pid, target.sessionId)
   sessions.set(otherChild.pid, second.sessionId)
@@ -110,7 +130,8 @@ test('Claude opened outside the dashboard while the tab was pending wins the res
 test('exit after a lost Claude start report keeps an uncertain reservation', () => {
   const { store, launch, report } = setup()
   const token = launch()
-  report(token, 'claim'); report(token, 'exit')
+  report(token, 'claim')
+  report(token, 'exit')
   assert.equal(store.status(target).state, 'uncertain')
   assert.equal(store.request(target).token, undefined)
 })
@@ -118,7 +139,8 @@ test('an exit carrying the missing start evidence releases only a verified child
   for (const direct of [true, false]) {
     const { store, living, launch, report } = setup()
     const token = launch()
-    report(token, 'claim'); living.delete(child.pid)
+    report(token, 'claim')
+    living.delete(child.pid)
     report(token, 'exit', { child, direct })
     assert.equal(store.status(target).state, direct ? 'ended' : 'uncertain')
   }
@@ -126,14 +148,16 @@ test('an exit carrying the missing start evidence releases only a verified child
 test('an exit report carrying a still-live child keeps the reservation', () => {
   const { store, launch, report } = setup()
   const token = launch()
-  report(token, 'claim'); report(token, 'exit', { child, direct: true })
+  report(token, 'claim')
+  report(token, 'exit', { child, direct: true })
   assert.equal(store.status(target).state, 'started')
   assert.equal(store.request(target).token, undefined)
 })
 test('a lost start report and dead owner require explicit release; stale releases are ignored', () => {
   const { store, living, launch, report } = setup()
   const token = launch()
-  report(token, 'claim'); living.set(owner.pid, 'new-process')
+  report(token, 'claim')
+  living.set(owner.pid, 'new-process')
   assert.equal(store.status(target).state, 'uncertain')
   assert.equal(store.request(target).token, undefined)
   store.request(target, 'release', 'stale')
@@ -144,15 +168,20 @@ test('a lost start report and dead owner require explicit release; stale release
 test('unverified wrapper exiting before registration leaves the session reserved', () => {
   const { store, living, launch, report } = setup()
   const token = launch()
-  report(token, 'claim'); report(token, 'started', { child, direct: false })
-  living.delete(child.pid); report(token, 'exit')
+  report(token, 'claim')
+  report(token, 'started', { child, direct: false })
+  living.delete(child.pid)
+  report(token, 'exit')
   assert.equal(store.status(target).state, 'uncertain')
 })
 test('spawn failures and Windows launch errors permit a fresh Open but never revive old tokens', () => {
   const { store, launch, report } = setup()
-  const first = launch(); store.launchFailed(first, 'terminal failed')
+  const first = launch()
+  store.launchFailed(first, 'terminal failed')
   assert.equal(report(first, 'claim').granted, false)
-  const second = launch(); report(second, 'claim'); report(second, 'failed', { error: 'spawn failed' })
+  const second = launch()
+  report(second, 'claim')
+  report(second, 'failed', { error: 'spawn failed' })
   assert.equal(store.status(target).error, 'spawn failed')
   assert.ok(launch())
 })
@@ -160,7 +189,8 @@ test('Codex holds the tab through startup and releases the original thread after
   const { store, launch, report } = setup()
   const t = { ...target, provider: 'codex' as const }
   const first = launch(t)
-  report(first, 'claim'); report(first, 'started', { child })
+  report(first, 'claim')
+  report(first, 'started', { child })
   assert.equal(store.request(t).token, undefined)
   store.observe.codexPresence = () => 'running'
   assert.deepEqual(store.request(t), { reason: 'Codex is already open' })
@@ -199,15 +229,20 @@ test('restart retains the owning claim and child reservation', () => {
     const path = join(dir, 'state.sqlite')
     let f = setup(path)
     const token = f.launch()
-    f.report(token, 'claim'); f.store.db.close()
+    f.report(token, 'claim')
+    f.store.db.close()
     f = setup(path)
     assert.equal(f.report(token, 'claim').granted, true)
-    f.report(token, 'started', { child, direct: true }); f.store.db.close()
-    f = setup(path); f.living.delete(owner.pid)
+    f.report(token, 'started', { child, direct: true })
+    f.store.db.close()
+    f = setup(path)
+    f.living.delete(owner.pid)
     assert.equal(f.store.request(target).token, undefined)
     assert.equal(f.store.status(target).state, 'started')
     f.store.db.close()
-  } finally { rmSync(dir, { recursive: true, force: true }) }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 test('restarting the server retains pending and uncertain attempts on the same boot', () => {
   const dir = mkdtempSync(join(tmpdir(), 'sheshions-restart-'))
@@ -227,7 +262,9 @@ test('restarting the server retains pending and uncertain attempts on the same b
     assert.equal(f.store.status(target).state, 'uncertain')
     assert.equal(f.store.request(target).token, undefined)
     f.store.db.close()
-  } finally { rmSync(dir, { recursive: true, force: true }) }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 test('a new boot ends old reservations including an unclaimed token and legacy owned records', () => {
   for (const state of ['pending', 'claimed', 'started', 'uncertain']) {
@@ -247,13 +284,15 @@ test('a new boot ends old reservations including an unclaimed token and legacy o
       assert.equal(f.store.status(target).state, 'ended')
       assert.ok(f.launch())
       f.store.db.close()
-    } finally { rmSync(dir, { recursive: true, force: true }) }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   }
 })
 test('only the shim sees the project path; title and bootstrap arguments survive terminal parsing', () => {
   const args = terminalArgs(target, target.sessionId, 'Ubuntu', '/usr/bin/node', '/opt/a b/shim.ts')
   assert.equal(args.includes(target.cwd), false)
-  assert.ok(args.every(arg => !arg.includes(';') && !arg.includes('"')))
+  assert.ok(args.every((arg) => !arg.includes(';') && !arg.includes('"')))
   assert.equal(args[4], 'example one 11111111')
   assert.equal(args[10], '~')
   assert.throws(() => terminalArgs(target, target.sessionId, 'bad;distro', '/node', '/shim'))
@@ -290,7 +329,8 @@ test('a PID registration follows the live Linux process and ignores reused PIDs 
     writeFileSync(path, JSON.stringify(row))
     assert.equal(registeredSession(home, me), target.sessionId)
     assert.equal(sessionPresence(home, target.sessionId), 'running')
-    const pidDomain = 'linux:' + readFileSync('/etc/machine-id', 'utf8').trim() + ':' + readlinkSync('/proc/self/ns/pid')
+    const pidDomain =
+      'linux:' + readFileSync('/etc/machine-id', 'utf8').trim() + ':' + readlinkSync('/proc/self/ns/pid')
     writeFileSync(path, JSON.stringify({ ...row, pidDomain, kind: 'bg' }))
     assert.equal(sessionPresence(home, target.sessionId), 'running')
     assert.equal(registeredSession(home, me), target.sessionId)
@@ -302,10 +342,15 @@ test('a PID registration follows the live Linux process and ignores reused PIDs 
     // This PID has no entry in local /proc. Its registration still belongs to the other domain.
     const pid = 1_000_000_000
     rmSync(path)
-    writeFileSync(join(sessions, pid + '.json'), JSON.stringify({ ...row, pid, pidDomain: 'foreign-namespace' }))
+    writeFileSync(
+      join(sessions, pid + '.json'),
+      JSON.stringify({ ...row, pid, pidDomain: 'foreign-namespace' })
+    )
     assert.equal(sessionPresence(home, target.sessionId), 'unknown')
     assert.equal(sessionPresence(home, 'other'), 'absent')
-  } finally { rmSync(home, { recursive: true, force: true }) }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
 })
 test('a foreign registration prevents Open and also prevents a pending shim from spawning', () => {
   const { store, launch, report } = setup()
@@ -318,7 +363,7 @@ test('a foreign registration prevents Open and also prevents a pending shim from
   assert.equal(open.token, undefined)
 })
 
-test('the server observes registration after startup while the browser is idle', t => {
+test('the server observes registration after startup while the browser is idle', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { store, sessions, launch, report } = setup()
   try {
@@ -329,12 +374,17 @@ test('the server observes registration after startup while the browser is idle',
     t.mock.timers.tick(1600)
     sessions.set(child.pid, 'branch-after-idle')
     assert.ok(store.request(target).token)
-  } finally { store.db.close() }
+  } finally {
+    store.db.close()
+  }
 })
 
 test('Codex Open uses the same configured home as the catalog', () => {
   const codex = { ...target, provider: 'codex' as const }
   const tab = { PATH: '/bin', CODEX_HOME: '/other/profile' }
-  assert.equal(environmentForCli(targetForShim(codex, { PATH: '/bin', CODEX_HOME: '/catalog/profile' }), tab).CODEX_HOME, '/catalog/profile')
+  assert.equal(
+    environmentForCli(targetForShim(codex, { PATH: '/bin', CODEX_HOME: '/catalog/profile' }), tab).CODEX_HOME,
+    '/catalog/profile'
+  )
   assert.equal(environmentForCli(targetForShim(codex, { PATH: '/bin' }), tab).CODEX_HOME, undefined)
 })

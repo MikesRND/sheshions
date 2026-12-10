@@ -1,7 +1,7 @@
+import { once } from 'node:events'
 import { lstat, unlink } from 'node:fs/promises'
 import type { IncomingMessage, Server } from 'node:http'
 import { createConnection } from 'node:net'
-import { once } from 'node:events'
 
 export async function body(req: IncomingMessage) {
   let data = ''
@@ -20,13 +20,18 @@ export async function listenPrivate(server: Server, socket: string) {
     try {
       await once(probe, 'connect')
       throw new Error('Sheshions already has a running shim server')
-    } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ECONNREFUSED') throw e }
-    finally { probe.destroy() }
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ECONNREFUSED') throw e
+    } finally {
+      probe.destroy()
+    }
     const after = await lstat(socket)
-    if (after.ino !== before.ino || after.dev !== before.dev) throw new Error('Another shim server is starting')
+    if (after.ino !== before.ino || after.dev !== before.dev)
+      throw new Error('Another shim server is starting')
     await unlink(socket)
-  } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e }
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e
+  }
   server.listen(socket)
   await once(server, 'listening')
 }
-

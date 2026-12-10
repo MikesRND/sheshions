@@ -29,4 +29,8 @@ Claude transcripts, sidecars and PID records are read from the Claude configurat
 
 `SHESHIONS_PORT` sets the loopback port. `SHESHIONS_DATA_DIR` overrides the dashboard’s own data directory. `SHESHIONS_CLAUDE_HOME` and `SHESHIONS_CODEX_HOME` select test stores and disable terminal launching.
 
-Run `npm test` for the scanner, API and launcher tests, and `npm run check` for TypeScript.
+## Development checks
+
+Run `npm ci` and `npm run verify` before pushing. The same command runs in GitHub Actions on Ubuntu with Node 22, 24 and 26. It checks formatting, imports, lint errors and TypeScript, runs the scanner, API and launcher tests, and builds the dashboard. Use `npm run format` to apply formatting and safe fixes locally.
+
+CI also checks the npm registry for high or critical dependency advisories. Dependabot checks npm dependencies and pinned GitHub Actions weekly. The Windows Terminal smoke test still runs on a WSL desktop.

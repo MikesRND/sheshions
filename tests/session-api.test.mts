@@ -2,16 +2,16 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { duplexPair } from 'node:stream'
-import { text } from 'node:stream/consumers'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { duplexPair } from 'node:stream'
+import { text } from 'node:stream/consumers'
 import test from 'node:test'
-import type { Session } from '../shared/model.ts'
 import { sessionApi } from '../server/api.ts'
-import { Launches, observeSessions } from '../server/launches.ts'
 import type { Observation, Target } from '../server/launches.ts'
+import { Launches, observeSessions } from '../server/launches.ts'
 import { identify } from '../server/providers/claude/live.ts'
+import type { Session } from '../shared/model.ts'
 
 const host = '127.0.0.1:4381'
 const origin = 'http://' + host
@@ -33,25 +33,33 @@ function setup(observe?: Observation) {
   const targets: Target[] = []
   const remembered: [Session, string][] = []
   const tokens: string[] = []
-  const guards = new Launches(':memory:', observe ?? {
-    boot: 'fixture',
-    alive: () => true,
-    registered: () => undefined,
-    presence: () => 'absent',
-    codexPresence: () => 'absent'
-  })
+  const guards = new Launches(
+    ':memory:',
+    observe ?? {
+      boot: 'fixture',
+      alive: () => true,
+      registered: () => undefined,
+      presence: () => 'absent',
+      codexPresence: () => 'absent'
+    }
+  )
   const app = createServer(
     sessionApi({
       host,
       launches: guards,
       canLaunch: true,
       catalog: {
-        rememberDirectory(session, path) { remembered.push([session, path]) },
+        rememberDirectory(session, path) {
+          remembered.push([session, path])
+        },
         refresh: async () => ({ sessions: rows, errors: [], scannedAt: 1000 }),
         find: (p, id) => rows.find((s) => s.provider === p && s.id === id)
       },
       cli: (name) => '/usr/bin/' + name,
-      launch(t, token) { targets.push(t); tokens.push(token) }
+      launch(t, token) {
+        targets.push(t)
+        tokens.push(token)
+      }
     })
   )
   async function request(method: string, path: string, data?: unknown, allowed = true, hostname = host) {
@@ -136,7 +144,8 @@ test('Codex Open, Retry and shim claim check the current writer even with a stal
   const lock = join(locks, id + '.lock')
   writeFileSync(lock, '')
   const fd = openSync(lock, 'r')
-  const flock = (action: string) => execFileSync('flock', [action, '--nonblock', '0'], { stdio: [fd, 'ignore', 'pipe'] })
+  const flock = (action: string) =>
+    execFileSync('flock', [action, '--nonblock', '0'], { stdio: [fd, 'ignore', 'pipe'] })
   try {
     await f.request('GET', '/api/tree')
     flock('--exclusive')
@@ -149,10 +158,19 @@ test('Codex Open, Retry and shim claim check the current writer even with a stal
     const pending = await open()
     assert.equal(pending.status, 200)
     flock('--exclusive')
-    const retry = await f.request('POST', '/api/open', { ...input, action: 'retry', attemptId: pending.value.attemptId })
+    const retry = await f.request('POST', '/api/open', {
+      ...input,
+      action: 'retry',
+      attemptId: pending.value.attemptId
+    })
     assert.equal(retry.status, 409)
     assert.equal(f.targets.length, 1)
-    const claim = { event: 'claim' as const, token: f.tokens[0], owner: identify(process.pid)!, claim: 'shim' }
+    const claim = {
+      event: 'claim' as const,
+      token: f.tokens[0],
+      owner: identify(process.pid)!,
+      claim: 'shim'
+    }
     assert.equal(f.guards.report(claim).granted, false)
     assert.equal(f.guards.status(f.targets[0]).error, 'Codex is already open')
 
@@ -180,7 +198,12 @@ test('recovery validates typed directories and resolves the Claude transcript en
     Object.assign(f.session, { cwd: null, project: null, transcriptPath: join(dir, id + '.jsonl') })
     const open = (extra: object) => f.request('POST', '/api/open', { provider: 'claude', id, ...extra })
     assert.equal((await open({})).value.chooseDirectory, true)
-    const choice = { originalDirectory: null, replacementDirectory: dir, rememberDirectory: true, transcriptPath: '/forged' }
+    const choice = {
+      originalDirectory: null,
+      replacementDirectory: dir,
+      rememberDirectory: true,
+      transcriptPath: '/forged'
+    }
     for (const invalid of ['relative', join(dir, 'missing'), 123])
       assert.equal((await open({ ...choice, replacementDirectory: invalid })).status, 400)
     assert.equal((await open({ ...choice, originalDirectory: '/stale' })).status, 409)
@@ -191,5 +214,8 @@ test('recovery validates typed directories and resolves the Claude transcript en
     assert.equal(f.targets[0].sessionId, id)
     assert.equal(f.targets[0].transcriptPath, f.session.transcriptPath)
     assert.deepEqual(f.remembered, [[f.session, dir]])
-  } finally { f.guards.db.close(); rmSync(dir, { recursive: true, force: true }) }
+  } finally {
+    f.guards.db.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

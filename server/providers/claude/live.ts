@@ -1,8 +1,8 @@
-import type { Presence } from '../../../shared/model.ts'
-import { closeSync, fstatSync, openSync, readFileSync, readdirSync, readlinkSync } from 'node:fs'
+import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readlinkSync } from 'node:fs'
 import { join } from 'node:path'
+import type { Presence } from '../../../shared/model.ts'
 
-export type ProcessId = { pid: number, start: string, boot: string }
+export type ProcessId = { pid: number; start: string; boot: string }
 export const bootId = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim()
 export type SessionPresence = 'running' | 'unknown' | 'absent'
 
@@ -10,7 +10,9 @@ function currentPidDomain() {
   try {
     const machine = readFileSync('/etc/machine-id', 'utf8').trim()
     if (machine) return 'linux:' + machine + ':' + readlinkSync('/proc/self/ns/pid')
-  } catch { /* Domain-tagged registrations remain unverifiable without a local domain. */ }
+  } catch {
+    /* Domain-tagged registrations remain unverifiable without a local domain. */
+  }
 }
 const localDomain = currentPidDomain()
 const linuxDomain = /^linux:([^:]+):pid:\[\d+\]$/
@@ -20,7 +22,9 @@ function currentBootTimeMs() {
   try {
     const match = /^btime\s+(\d+)$/m.exec(readFileSync('/proc/stat', 'utf8'))
     if (match) return Number(match[1]) * 1000
-  } catch { /* Keep foreign registrations unknown when boot time is unavailable. */ }
+  } catch {
+    /* Keep foreign registrations unknown when boot time is unavailable. */
+  }
 }
 const bootTimeMs = currentBootTimeMs()
 
@@ -43,12 +47,22 @@ export function isAlive(identity: ProcessId) {
 }
 
 type Registration = {
-  sessionId: string, procStart?: string | number, pidDomain?: string, startedAt?: number, updatedAt?: number
+  sessionId: string
+  procStart?: string | number
+  pidDomain?: string
+  startedAt?: number
+  updatedAt?: number
 }
 
 function fromPreviousBoot(row: Registration, modified: number) {
-  if (!bootTimeMs || !localMachine || row.pidDomain === localDomain || typeof row.pidDomain !== 'string' ||
-      linuxDomain.exec(row.pidDomain)?.[1] !== localMachine) return false
+  if (
+    !bootTimeMs ||
+    !localMachine ||
+    row.pidDomain === localDomain ||
+    typeof row.pidDomain !== 'string' ||
+    linuxDomain.exec(row.pidDomain)?.[1] !== localMachine
+  )
+    return false
 
   // Claude writes 13-digit epoch milliseconds. A shorter Unix-seconds value is ambiguous here.
   for (const time of [row.startedAt, row.updatedAt]) {
@@ -75,14 +89,21 @@ function readRegistration(home: string, pid: number): (Registration & { modified
 
 export function registeredSession(home: string, identity: ProcessId): string | undefined {
   const row = readRegistration(home, identity.pid)
-  if (row && (!row.pidDomain || row.pidDomain === localDomain) &&
-      String(row.procStart) === identity.start && isAlive(identity)) return row.sessionId
+  if (
+    row &&
+    (!row.pidDomain || row.pidDomain === localDomain) &&
+    String(row.procStart) === identity.start &&
+    isAlive(identity)
+  )
+    return row.sessionId
 }
 
 export function registrations(home: string, only?: string): Map<string, Presence> {
   const index = new Map<string, Presence>()
   let names: string[]
-  try { names = readdirSync(join(home, 'sessions')).sort() } catch (e) {
+  try {
+    names = readdirSync(join(home, 'sessions')).sort()
+  } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return index
     throw e
   }
@@ -94,9 +115,12 @@ export function registrations(home: string, only?: string): Map<string, Presence
     const entry = index.get(row.sessionId) ?? { state: 'unknown', evidence: [] }
     if (row.pidDomain && row.pidDomain !== localDomain) {
       const machine = linuxDomain.exec(row.pidDomain)?.[1]
-      const scope = machine && localMachine
-        ? (machine === localMachine ? 'another process namespace' : 'another machine')
-        : 'an unverified process namespace'
+      const scope =
+        machine && localMachine
+          ? machine === localMachine
+            ? 'another process namespace'
+            : 'another machine'
+          : 'an unverified process namespace'
       entry.evidence.push({ path: join(home, 'sessions', name), modifiedAt: row.modifiedAt, scope })
     } else {
       const identity = identify(pid)

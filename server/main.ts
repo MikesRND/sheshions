@@ -1,16 +1,16 @@
 import { execFile } from 'node:child_process'
-import { constants, accessSync, statSync } from 'node:fs'
+import { once } from 'node:events'
+import { accessSync, constants, statSync } from 'node:fs'
 import { chmod, mkdir, readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { once } from 'node:events'
 import { homedir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { sessionApi } from './api.ts'
 import { body, listenPrivate } from './http.ts'
 import { Catalog, scanInWorker } from './inventory.ts'
-import { Launches, observeSessions } from './launches.ts'
 import { runShim, targetForShim, terminalArgs } from './launcher.ts'
+import { Launches, observeSessions } from './launches.ts'
 
 const state = join(homedir(), '.local/state/sheshions')
 const socket = join(state, 'shim.sock')
@@ -91,7 +91,9 @@ async function serve() {
       return
     }
     if (req.url === '/') {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' }).end(index)
+      res
+        .writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' })
+        .end(index)
       return
     }
     const asset = /^\/assets\/([a-zA-Z0-9_-]+\.(js|css))$/.exec(req.url ?? '')

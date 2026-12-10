@@ -1,8 +1,8 @@
 import { readdir } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { uuid } from '../../../shared/model.ts'
 import type { DiscoveredSession } from '../../../shared/model.ts'
+import { uuid } from '../../../shared/model.ts'
 import { markRunningThreads } from './live.ts'
 import { rolloutParents } from './rollout.ts'
 
@@ -48,7 +48,7 @@ export async function scanCodex(home: string, errors: string[]): Promise<Discove
         continue
       const path = relative(home, row.rollout_path)
       if (!path || path === '..' || path.startsWith('..' + sep)) continue
-      let subagent
+      let subagent: { other?: string } | undefined
       if (typeof row.source === 'string' && row.source.startsWith('{')) {
         try {
           subagent = JSON.parse(row.source)?.subagent
@@ -58,14 +58,18 @@ export async function scanCodex(home: string, errors: string[]): Promise<Discove
       }
       if (row.thread_source === 'guardian_review' || subagent?.other === 'guardian') continue
       paths.set(row.id, row.rollout_path)
-      const label = [row.name, row.title, row.first_user_message].find((v) => typeof v === 'string' && v.trim())
+      const label = [row.name, row.title, row.first_user_message].find(
+        (v) => typeof v === 'string' && v.trim()
+      )
       result.push({
         provider: 'codex',
         id: row.id,
         firstActivity: Number(row.created_at_ms ?? Number(row.created_at ?? 0) * 1000) || undefined,
-        attachedTo: typeof row.attached_thread_parent_id === 'string' ? row.attached_thread_parent_id : undefined,
+        attachedTo:
+          typeof row.attached_thread_parent_id === 'string' ? row.attached_thread_parent_id : undefined,
         cwd: typeof row.cwd === 'string' && isAbsolute(row.cwd) ? row.cwd : null,
-        title: typeof label === 'string' ? label.replace(/\s+/g, ' ').trim().slice(0, 512) : 'Untitled session',
+        title:
+          typeof label === 'string' ? label.replace(/\s+/g, ' ').trim().slice(0, 512) : 'Untitled session',
         updatedAt: Number(row.updated_at_ms ?? Number(row.updated_at ?? row.created_at ?? 0) * 1000),
         approximate: !row.updated_at_ms,
         agent: row.thread_source === 'subagent' || (!columns.has('thread_source') && !!subagent),
@@ -73,12 +77,21 @@ export async function scanCodex(home: string, errors: string[]): Promise<Discove
       })
     }
     if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_spawn_edges'").get()) {
-      const agents = new Map(result.filter(row => row.agent).map(row => [row.id, row]))
-      for (const edge of db.prepare('SELECT parent_thread_id,child_thread_id FROM thread_spawn_edges').iterate()) {
+      const agents = new Map(result.filter((row) => row.agent).map((row) => [row.id, row]))
+      for (const edge of db
+        .prepare('SELECT parent_thread_id,child_thread_id FROM thread_spawn_edges')
+        .iterate()) {
         const child = agents.get(String(edge.child_thread_id))
-        if (child && typeof edge.parent_thread_id === 'string' && uuid.test(edge.parent_thread_id))
-          (child.evidence ??= []).push({ parent: edge.parent_thread_id, child: child.id, kind: 'subagent',
-            source: 'thread_spawn_edges', confidence: 'recorded' })
+        if (child && typeof edge.parent_thread_id === 'string' && uuid.test(edge.parent_thread_id)) {
+          child.evidence ??= []
+          child.evidence.push({
+            parent: edge.parent_thread_id,
+            child: child.id,
+            kind: 'subagent',
+            source: 'thread_spawn_edges',
+            confidence: 'recorded'
+          })
+        }
       }
     }
   } finally {
@@ -86,8 +99,13 @@ export async function scanCodex(home: string, errors: string[]): Promise<Discove
   }
   for (const row of result) {
     try {
-      row.evidence = [...(row.evidence ?? []), ...await rolloutParents(paths.get(row.id)!, row.id, row.agent)]
-    } catch (e) { errors.push('Could not read rollout header for ' + row.id + ': ' + e) }
+      row.evidence = [
+        ...(row.evidence ?? []),
+        ...(await rolloutParents(paths.get(row.id)!, row.id, row.agent))
+      ]
+    } catch (e) {
+      errors.push('Could not read rollout header for ' + row.id + ': ' + e)
+    }
   }
   await markRunningThreads(home, result, errors)
   return result

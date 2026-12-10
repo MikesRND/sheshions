@@ -11,7 +11,10 @@
     "start": "node server/main.ts",
     "prestart": "npm run build",
     "test": "node --experimental-test-isolation=none --test tests/*.test.mts",
-    "check": "tsc --noEmit"
+    "check": "tsc --noEmit",
+    "lint": "biome lint --diagnostic-level=error .",
+    "format": "biome check --write --diagnostic-level=error .",
+    "verify": "biome ci --diagnostic-level=error . && npm run check && npm test && npm run build"
   },
   "dependencies": {
     "react": "19.3.0",

@@ -21,7 +21,9 @@ function savedFilters() {
       archived: value.archived === true,
       provider: ['claude', 'codex'].includes(value.provider) ? String(value.provider) : 'all'
     }
-  } catch { return defaultFilters }
+  } catch {
+    return defaultFilters
+  }
 }
 function stateLabel(s: SessionRow) {
   if (s.launch?.state === 'uncertain') return 'Check reservation'
@@ -40,7 +42,11 @@ function App() {
   const [filters, setFilters] = useState(savedFilters)
   const { sdk, subagents, archived, provider } = filters
   useEffect(() => {
-    try { localStorage.setItem(filterKey, JSON.stringify(filters)) } catch { /* Storage is optional. */ }
+    try {
+      localStorage.setItem(filterKey, JSON.stringify(filters))
+    } catch {
+      /* Storage is optional. */
+    }
   }, [filters])
   const [query, setQuery] = useState('')
   const [detail, setDetail] = useState('')
@@ -49,6 +55,7 @@ function App() {
   const [notice, setNotice] = useState({ row: '', text: '' })
   const [picker, setPicker] = useState<{ row: string; action: Action; path: string; remember: boolean }>()
   const search = useRef<HTMLInputElement>(null)
+  const focusReplacement = useCallback((field: HTMLInputElement | null) => field?.focus(), [])
   const generation = useRef(0)
   const reload = useCallback(async () => {
     const seq = ++generation.current
@@ -85,7 +92,9 @@ function App() {
       window.removeEventListener('keydown', shortcut)
     }
   }, [reload])
-  const rows = (data?.sessions ?? []).filter((s) => (!s.agent || (s.provider === 'claude' ? sdk : subagents)) && (archived || !s.archived))
+  const rows = (data?.sessions ?? []).filter(
+    (s) => (!s.agent || (s.provider === 'claude' ? sdk : subagents)) && (archived || !s.archived)
+  )
   const projects = new Map<string | null, number>()
   for (const s of rows) projects.set(s.project, (projects.get(s.project) ?? 0) + 1)
   const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean)
@@ -96,9 +105,11 @@ function App() {
     return terms.every((word) => corpus.includes(word))
   })
   const groups = sessionTree(data?.sessions ?? [], new Set(filtered.map(keyOf)), expanded, project)
-  const missingProjects = new Set(data?.sessions.filter(s => s.project && s.projectExists === false).map(s => s.project))
+  const missingProjects = new Set(
+    data?.sessions.filter((s) => s.project && s.projectExists === false).map((s) => s.project)
+  )
   function toggleParts(key: string) {
-    setExpanded(previous => {
+    setExpanded((previous) => {
       const next = new Set(previous)
       if (next.has(key)) next.delete(key)
       else next.add(key)
@@ -162,6 +173,7 @@ function App() {
         </div>
         <nav aria-label="Projects">
           <button
+            type="button"
             className={'navrow all ' + (project === undefined ? 'chosen' : '')}
             onClick={() => setProject(undefined)}
           >
@@ -173,6 +185,7 @@ function App() {
             .sort(([a], [b]) => (a === null ? 1 : b === null ? -1 : a.localeCompare(b)))
             .map(([p, n]) => (
               <button
+                type="button"
                 key={p ?? 'unresolved'}
                 title={p ?? 'Unresolved'}
                 aria-current={project === p ? 'page' : undefined}
@@ -182,7 +195,10 @@ function App() {
                 <span className="folder" aria-hidden="true">
                   ▱
                 </span>
-                <span>{projectName(p)}{missingProjects.has(p) && ' (missing)'}</span>
+                <span>
+                  {projectName(p)}
+                  {missingProjects.has(p) && ' (missing)'}
+                </span>
                 <b>{n}</b>
               </button>
             ))}
@@ -190,8 +206,11 @@ function App() {
       </aside>
       <main>
         <datalist id="project-directories">
-          {[...new Set(data?.sessions.flatMap(s => s.project && s.projectExists ? [s.project] : []))].sort()
-            .map(path => <option key={path} value={path} />)}
+          {[...new Set(data?.sessions.flatMap((s) => (s.project && s.projectExists ? [s.project] : [])))]
+            .sort()
+            .map((path) => (
+              <option key={path} value={path} />
+            ))}
         </datalist>
         <header>
           <div>
@@ -203,7 +222,7 @@ function App() {
                   : 'Reading local session stores…')}
             </p>
           </div>
-          <button className="refresh" disabled={loading} onClick={() => void reload()}>
+          <button type="button" className="refresh" disabled={loading} onClick={() => void reload()}>
             {loading ? 'Refreshing…' : '↻  Refresh'}
           </button>
         </header>
@@ -220,26 +239,43 @@ function App() {
             <kbd>/</kbd>
           </label>
           <div className="filterbar">
-            <div className="segments" aria-label="Provider">
+            <fieldset className="segments" aria-label="Provider">
               {['all', 'claude', 'codex'].map((p) => (
-                <button key={p} aria-pressed={provider === p} onClick={() => setFilters({ ...filters, provider: p })}>
+                <button
+                  type="button"
+                  key={p}
+                  aria-pressed={provider === p}
+                  onClick={() => setFilters({ ...filters, provider: p })}
+                >
                   {p === 'all' ? 'All providers' : p === 'claude' ? 'Claude' : 'Codex'}
                 </button>
               ))}
-            </div>
+            </fieldset>
             <details className="filters">
               <summary>Filters{!sdk || subagents || archived ? ' •' : ''}</summary>
               <div>
                 <label>
-                  <input type="checkbox" checked={sdk} onChange={(e) => setFilters({ ...filters, sdk: e.target.checked })} />{' '}
+                  <input
+                    type="checkbox"
+                    checked={sdk}
+                    onChange={(e) => setFilters({ ...filters, sdk: e.target.checked })}
+                  />{' '}
                   Include Claude SDK sessions
                 </label>
                 <label>
-                  <input type="checkbox" checked={subagents} onChange={(e) => setFilters({ ...filters, subagents: e.target.checked })} />{' '}
+                  <input
+                    type="checkbox"
+                    checked={subagents}
+                    onChange={(e) => setFilters({ ...filters, subagents: e.target.checked })}
+                  />{' '}
                   Include Codex subagents
                 </label>
                 <label>
-                  <input type="checkbox" checked={archived} onChange={(e) => setFilters({ ...filters, archived: e.target.checked })} />{' '}
+                  <input
+                    type="checkbox"
+                    checked={archived}
+                    onChange={(e) => setFilters({ ...filters, archived: e.target.checked })}
+                  />{' '}
                   Include archived sessions
                 </label>
               </div>
@@ -254,8 +290,8 @@ function App() {
         {!!data?.errors.length && (
           <details className="notice">
             <summary>Some sessions could not be read</summary>
-            {data.errors.map((e, i) => (
-              <p key={i}>{e}</p>
+            {[...new Set(data.errors)].map((e) => (
+              <p key={e}>{e}</p>
             ))}
           </details>
         )}
@@ -266,7 +302,10 @@ function App() {
         {[...groups].map(([p, items]) => (
           <section key={p ?? 'unresolved'} className="group">
             <div className="grouphead">
-              <h2>{projectName(p)}{missingProjects.has(p) && ' (missing)'}</h2>
+              <h2>
+                {projectName(p)}
+                {missingProjects.has(p) && ' (missing)'}
+              </h2>
               <span>{items.length}</span>
               {p && <small title={p}>{p}</small>}
             </div>
@@ -278,20 +317,43 @@ function App() {
                 return (
                   <li key={key} className={context ? 'context' : undefined}>
                     <div className="row" style={{ '--depth': depth } as React.CSSProperties}>
-                      {depth > 0 && <span className="branch" aria-hidden="true">↳</span>}
-                      {parts > 1 && (!part || part === 1) && <button className="parts"
-                        aria-expanded={!!part} onClick={() => toggleParts(chainKey)}>{part ? '▾' : '▸'} {parts} parts</button>}
+                      {depth > 0 && (
+                        <span className="branch" aria-hidden="true">
+                          ↳
+                        </span>
+                      )}
+                      {parts > 1 && (!part || part === 1) && (
+                        <button
+                          type="button"
+                          className="parts"
+                          aria-expanded={!!part}
+                          onClick={() => toggleParts(chainKey)}
+                        >
+                          {part ? '▾' : '▸'} {parts} parts
+                        </button>
+                      )}
                       <button
+                        type="button"
                         className="session"
                         aria-expanded={detail === key}
                         onClick={() => setDetail(detail === key ? '' : key)}
                       >
                         <span className={'provider ' + s.provider}>{providerName(s)}</span>
-                        {relation && relation !== 'Subagent' && <small className="relation">{relation}</small>}
-                        {part && <small>{part}/{parts}</small>}
+                        {relation && relation !== 'Subagent' && (
+                          <small className="relation">{relation}</small>
+                        )}
+                        {part && (
+                          <small>
+                            {part}/{parts}
+                          </small>
+                        )}
                         <strong>{s.title}</strong>
-                        {s.agent && <small className="source">{s.provider === 'claude' ? 'SDK' : 'Subagent'}</small>}
-                        {context && <small className="source">{s.archived ? 'Archived parent' : 'Context'}</small>}
+                        {s.agent && (
+                          <small className="source">{s.provider === 'claude' ? 'SDK' : 'Subagent'}</small>
+                        )}
+                        {context && (
+                          <small className="source">{s.archived ? 'Archived parent' : 'Context'}</small>
+                        )}
                       </button>
                       {label && <small className="status">{label}</small>}
                       <time
@@ -303,6 +365,7 @@ function App() {
                         {s.updatedAt ? date.format(s.updatedAt) : '—'}
                       </time>
                       <button
+                        type="button"
                         className="open"
                         aria-label={'Open ' + s.title + ' in terminal'}
                         disabled={!data?.canLaunch || !!busy || !!extra || s.launch?.state === 'claimed'}
@@ -315,10 +378,29 @@ function App() {
                       <dl>
                         <dt>Session ID</dt>
                         <dd>{s.id}</dd>
-                        {s.parent && <><dt>Display parent</dt><dd>{s.parent.parent}{s.parentTie && ' (equal evidence rank, ordered by ID)'}</dd></>}
-                        {s.evidence?.map((e, i) => <React.Fragment key={i}><dt>Lineage</dt>
-                          <dd>{e.kind} · {e.source} · {e.confidence} · {e.parent} → {e.child}</dd></React.Fragment>)}
-                        {s.attachedTo && <><dt>Attached to</dt><dd>{s.attachedTo}</dd></>}
+                        {s.parent && (
+                          <>
+                            <dt>Display parent</dt>
+                            <dd>
+                              {s.parent.parent}
+                              {s.parentTie && ' (equal evidence rank, ordered by ID)'}
+                            </dd>
+                          </>
+                        )}
+                        {s.evidence?.map((e) => (
+                          <React.Fragment key={JSON.stringify(e)}>
+                            <dt>Lineage</dt>
+                            <dd>
+                              {e.kind} · {e.source} · {e.confidence} · {e.parent} → {e.child}
+                            </dd>
+                          </React.Fragment>
+                        ))}
+                        {s.attachedTo && (
+                          <>
+                            <dt>Attached to</dt>
+                            <dd>{s.attachedTo}</dd>
+                          </>
+                        )}
                         <dt>Working directory</dt>
                         <dd>
                           {s.cwd || 'Unknown'}
@@ -335,6 +417,7 @@ function App() {
                             <dt>Launch</dt>
                             <dd>
                               <button
+                                type="button"
                                 disabled={!data?.canLaunch || !!busy}
                                 onClick={() => void act(s, extra.action)}
                               >
@@ -360,21 +443,43 @@ function App() {
                       </dl>
                     )}
                     {detail === key && picker?.row === key && (
-                      <form className="recovery" onSubmit={e => {
-                        e.preventDefault()
-                        void act(s, picker.action, picker)
-                      }}>
-                        <label>Replacement directory
-                          <input autoFocus required list="project-directories" placeholder="/absolute/WSL/path"
-                            value={picker.path} onChange={e => setPicker({ ...picker, path: e.target.value })} />
+                      <form
+                        className="recovery"
+                        onSubmit={(e) => {
+                          e.preventDefault()
+                          void act(s, picker.action, picker)
+                        }}
+                      >
+                        <label>
+                          Replacement directory
+                          <input
+                            ref={focusReplacement}
+                            required
+                            list="project-directories"
+                            placeholder="/absolute/WSL/path"
+                            value={picker.path}
+                            onChange={(e) => setPicker({ ...picker, path: e.target.value })}
+                          />
                         </label>
                         <small>This session will use the checkout in the selected directory.</small>
-                        <label><input type="checkbox" checked={picker.remember}
-                          onChange={e => setPicker({ ...picker, remember: e.target.checked })} />{' '}
-                          {s.cwd ? 'Remember for sessions with this original directory' : 'Remember for this session'}
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={picker.remember}
+                            onChange={(e) => setPicker({ ...picker, remember: e.target.checked })}
+                          />{' '}
+                          {s.cwd
+                            ? 'Remember for sessions with this original directory'
+                            : 'Remember for this session'}
                         </label>
-                        <div><button disabled={!!busy || !data?.canLaunch}>Open here</button>{' '}
-                          <button type="button" onClick={() => setPicker(undefined)}>Cancel</button></div>
+                        <div>
+                          <button type="submit" disabled={!!busy || !data?.canLaunch}>
+                            Open here
+                          </button>{' '}
+                          <button type="button" onClick={() => setPicker(undefined)}>
+                            Cancel
+                          </button>
+                        </div>
                       </form>
                     )}
                     {((notice.row === key && notice.text) || s.launch?.error) && (

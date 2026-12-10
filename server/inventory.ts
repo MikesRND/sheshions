@@ -2,11 +2,11 @@ import { execFileSync } from 'node:child_process'
 import { statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { Worker, parentPort, workerData, isMainThread } from 'node:worker_threads'
+import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
 import type { Session } from '../shared/model.ts'
+import { resolveLineage } from './forest.ts'
 import { scanClaude } from './providers/claude/scan.ts'
 import { scanCodex } from './providers/codex/db.ts'
-import { resolveLineage } from './forest.ts'
 
 export type ScanPaths = { claude: string; codex: string; cache: string }
 export type Inventory = { sessions: Session[]; errors: string[]; scannedAt: number }
@@ -63,7 +63,10 @@ export async function scanInventory(paths: ScanPaths): Promise<Inventory> {
       if (previous !== root) remember.run(cwd, root)
       return root
     }
-    const providers = await Promise.allSettled([scanClaude(paths.claude, db, errors), scanCodex(paths.codex, errors)])
+    const providers = await Promise.allSettled([
+      scanClaude(paths.claude, db, errors),
+      scanCodex(paths.codex, errors)
+    ])
     for (const [i, provider] of providers.entries()) {
       if (provider.status === 'rejected') {
         errors.push((i === 0 ? 'Claude' : 'Codex') + ': ' + String(provider.reason))
@@ -80,10 +83,17 @@ export async function scanInventory(paths: ScanPaths): Promise<Inventory> {
           const inferred = row.cwd && marker > 0 ? row.cwd.slice(0, marker) : null
           const chosen = assignment.get(assignmentKey(row))?.directory
           if (directoryExists(chosen)) replacementDirectory = chosen
-          project = replacementDirectory ?? (typeof saved === 'string' ? saved : originalRoot || inferred || row.cwd)
+          project =
+            replacementDirectory ?? (typeof saved === 'string' ? saved : originalRoot || inferred || row.cwd)
           if (directoryExists(project)) project = liveRoot(project)
         }
-        sessions.push({ ...row, project, projectExists: directoryExists(project), directoryExists: exists, replacementDirectory })
+        sessions.push({
+          ...row,
+          project,
+          projectExists: directoryExists(project),
+          directoryExists: exists,
+          replacementDirectory
+        })
       }
     }
     resolveLineage(sessions)
@@ -135,8 +145,12 @@ export class Catalog {
   rememberDirectory(session: Session, directory: string) {
     const db = new DatabaseSync(this.paths.cache)
     try {
-      db.prepare('INSERT OR REPLACE INTO directory_assignments(key,directory) VALUES (?,?)')
-        .run(assignmentKey(session), directory)
-    } finally { db.close() }
+      db.prepare('INSERT OR REPLACE INTO directory_assignments(key,directory) VALUES (?,?)').run(
+        assignmentKey(session),
+        directory
+      )
+    } finally {
+      db.close()
+    }
   }
 }

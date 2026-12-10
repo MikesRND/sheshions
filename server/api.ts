@@ -2,8 +2,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Provider, Session, SessionList } from '../shared/model.ts'
 import { uuid } from '../shared/model.ts'
 import { body } from './http.ts'
-import { directoryExists } from './inventory.ts'
 import type { Catalog } from './inventory.ts'
+import { directoryExists } from './inventory.ts'
 import type { Action, Launches, Target } from './launches.ts'
 
 type Services = {
@@ -42,7 +42,8 @@ export function sessionApi(services: Services) {
         }
         return json(res, 200, list)
       }
-      if (req.method !== 'POST' || req.url !== '/api/open') return json(res, 404, { error: 'Unknown endpoint' })
+      if (req.method !== 'POST' || req.url !== '/api/open')
+        return json(res, 404, { error: 'Unknown endpoint' })
       if (req.headers.origin !== 'http://' + host || req.headers['x-sheshions'] !== '1')
         return json(res, 403, { error: 'Invalid origin or request header' })
       const input = await body(req)
@@ -61,9 +62,13 @@ export function sessionApi(services: Services) {
       const target = identity(session)
       const action: Action = input.action ?? 'open'
       if (action !== 'release') {
-        if (input.replacementDirectory !== undefined &&
-            (input.originalDirectory !== session.cwd || directoryExists(session.cwd)))
-          return json(res, 409, { error: 'The original working directory has changed. Refresh and open the session again.' })
+        if (
+          input.replacementDirectory !== undefined &&
+          (input.originalDirectory !== session.cwd || directoryExists(session.cwd))
+        )
+          return json(res, 409, {
+            error: 'The original working directory has changed. Refresh and open the session again.'
+          })
         if (!directoryExists(target.cwd)) {
           const suggested = [session.replacementDirectory, session.project].find(directoryExists)
           if (input.replacementDirectory !== undefined) {
@@ -73,7 +78,8 @@ export function sessionApi(services: Services) {
           } else if (suggested && input.confirmDirectory === suggested) target.cwd = suggested
           else
             return json(res, 409, {
-              chooseDirectory: true, confirmDirectory: suggested,
+              chooseDirectory: true,
+              confirmDirectory: suggested,
               error: 'Choose a replacement directory. The session will use the checkout in that directory.'
             })
           if (session.provider === 'claude') target.transcriptPath = session.transcriptPath
@@ -83,7 +89,11 @@ export function sessionApi(services: Services) {
       const result = launches.request(target, action, input.attemptId)
       if (result.token) {
         try {
-          if (action !== 'release' && input.replacementDirectory === target.cwd && input.rememberDirectory === true)
+          if (
+            action !== 'release' &&
+            input.replacementDirectory === target.cwd &&
+            input.rememberDirectory === true
+          )
             catalog.rememberDirectory(session, target.cwd)
           services.launch(target, result.token)
         } catch (e) {

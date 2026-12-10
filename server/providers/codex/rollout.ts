@@ -1,18 +1,20 @@
-import { open } from 'node:fs/promises'
+import { type FileHandle, open } from 'node:fs/promises'
 import { createInterface } from 'node:readline'
 import { createZstdDecompress } from 'node:zlib'
-import { uuid, type Lineage } from '../../../shared/model.ts'
+import { type Lineage, uuid } from '../../../shared/model.ts'
 
 export async function rolloutParents(path: string, id: string, subagent: boolean): Promise<Lineage[]> {
   for (const candidate of path.endsWith('.zst') ? [path] : [path, path + '.zst']) {
-    let file
-    try { file = await open(candidate, 'r') } catch (e) {
+    let file: FileHandle
+    try {
+      file = await open(candidate, 'r')
+    } catch (e) {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue
       throw e
     }
     const raw = file.createReadStream()
     const input = candidate.endsWith('.zst') ? raw.pipe(createZstdDecompress()) : raw
-    if (input !== raw) raw.on('error', error => input.destroy(error))
+    if (input !== raw) raw.on('error', (error) => input.destroy(error))
     const lines = createInterface({ input, crlfDelay: Infinity })
     try {
       for await (const line of lines) {
@@ -24,8 +26,12 @@ export async function rolloutParents(path: string, id: string, subagent: boolean
             edges.push({ parent, child: id, kind, source, confidence: 'recorded', line: 1 })
         }
         add(payload.forked_from_id, 'fork', 'forked_from_id')
-        if (subagent) add(payload.parent_thread_id ?? payload.source?.subagent?.thread_spawn?.parent_thread_id,
-          'subagent', 'parent_thread_id')
+        if (subagent)
+          add(
+            payload.parent_thread_id ?? payload.source?.subagent?.thread_spawn?.parent_thread_id,
+            'subagent',
+            'parent_thread_id'
+          )
         return edges
       }
       return []

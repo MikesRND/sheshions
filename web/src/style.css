@@ -1,5 +1,5 @@
 :root {
-  font-family: 'Inter', 'Segoe UI', system-ui, sans-serif;
+  font-family: "Inter", "Segoe UI", system-ui, sans-serif;
   color: #242b29;
   background: #fafbf9;
   font-size: 14px;
@@ -175,13 +175,17 @@ header p {
 }
 .segments {
   gap: 4px;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
 }
 .segments button {
   background: transparent;
   border: 1px solid transparent;
   color: #55645b;
 }
-.segments button[aria-pressed='true'] {
+.segments button[aria-pressed="true"] {
   background: #e2ebe1;
   color: #244c3b;
   border-color: #cad8c9;
@@ -257,11 +261,27 @@ li + li {
   padding-inline-start: calc(13px + min(var(--depth, 0), 6) * 16px);
   min-height: 50px;
 }
-.branch, .relation, .source { color: #526457; font-size: 12px; }
-.relation, .source, .parts { white-space: nowrap; }
-.parts { padding: 3px 7px; font-size: 12px; }
-.context .row { background: #f1f4ef; }
-.context .session strong { color: #5e6961; }
+.branch,
+.relation,
+.source {
+  color: #526457;
+  font-size: 12px;
+}
+.relation,
+.source,
+.parts {
+  white-space: nowrap;
+}
+.parts {
+  padding: 3px 7px;
+  font-size: 12px;
+}
+.context .row {
+  background: #f1f4ef;
+}
+.context .session strong {
+  color: #5e6961;
+}
 .recovery {
   display: grid;
   gap: 8px;

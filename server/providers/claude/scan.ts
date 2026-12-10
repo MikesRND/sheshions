@@ -1,12 +1,12 @@
-import { createReadStream } from 'node:fs'
+import { createReadStream, type Dirent } from 'node:fs'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { DatabaseSync } from 'node:sqlite'
-import { uuid } from '../../../shared/model.ts'
 import type { DiscoveredSession } from '../../../shared/model.ts'
+import { uuid } from '../../../shared/model.ts'
+import { type ClaudeEvidence, lineageReader } from './lineage.ts'
 import { registrations } from './live.ts'
-import { lineageReader, type ClaudeEvidence } from './lineage.ts'
 
 const parserVersion = 2
 
@@ -27,13 +27,12 @@ async function* records(path: string) {
   const lines = createInterface({ input: stream, crlfDelay: Infinity })
   try {
     for await (const line of lines) {
-      let row
       try {
-        row = JSON.parse(line)
+        const row = JSON.parse(line)
+        if (row && typeof row === 'object') yield row
       } catch {
-        continue
+        // A transcript may end in a partially written record.
       }
-      if (row && typeof row === 'object') yield row
     }
   } finally {
     lines.close()
@@ -103,7 +102,7 @@ export async function scanClaude(
   const save = db.prepare('INSERT OR REPLACE INTO claude_cache(path,signature,metadata) VALUES (?,?,?)')
   for (const bucket of folders.filter((d) => d.isDirectory())) {
     const dir = join(projects, bucket.name)
-    let files
+    let files: Dirent[]
     try {
       files = await readdir(dir, { withFileTypes: true })
     } catch (e) {

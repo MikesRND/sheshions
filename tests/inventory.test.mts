@@ -1,11 +1,21 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  closeSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { zstdCompressSync } from 'node:zlib'
 import test from 'node:test'
+import { zstdCompressSync } from 'node:zlib'
 import { Catalog, scanInventory, scanInWorker } from '../server/inventory.ts'
 
 const first = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -66,7 +76,13 @@ function fixture() {
 
 test('read-only scans keep both provider IDs, classify rows, and reread a sidecar after a cache hit', async () => {
   const f = fixture()
-  const directories = [f.paths.codex, f.paths.claude, join(f.paths.claude, 'projects'), f.bucket, join(f.bucket, first)]
+  const directories = [
+    f.paths.codex,
+    f.paths.claude,
+    join(f.paths.claude, 'projects'),
+    f.bucket,
+    join(f.bucket, first)
+  ]
   try {
     const before = [f.sql, f.transcript].map((p) => [statSync(p).mtimeMs, readFileSync(p)])
     for (const p of [f.sql, f.transcript]) chmodSync(p, 0o444)
@@ -157,7 +173,10 @@ test('Codex Running follows the thread writer lock across refreshes, even with t
   try {
     const db = new DatabaseSync(f.sql)
     try {
-      db.prepare('UPDATE threads SET rollout_path=? WHERE id=?').run(join(f.paths.codex, 'sessions', second), second)
+      db.prepare('UPDATE threads SET rollout_path=? WHERE id=?').run(
+        join(f.paths.codex, 'sessions', second),
+        second
+      )
     } finally {
       db.close()
     }
@@ -174,16 +193,20 @@ test('Codex Running follows the thread writer lock across refreshes, even with t
       execFileSync('flock', ['--shared', '--nonblock', '0'], { stdio: [reader, 'ignore', 'pipe'] })
       const open = await scanInWorker(f.paths)
       assert.deepEqual(open.errors, [])
-      assert.deepEqual(open.sessions.filter((s) => s.presence?.state === 'running').map((s) => [s.provider, s.id]), [
-        ['codex', first]
-      ])
+      assert.deepEqual(
+        open.sessions.filter((s) => s.presence?.state === 'running').map((s) => [s.provider, s.id]),
+        [['codex', first]]
+      )
     } finally {
       closeSync(writer)
       closeSync(reader)
     }
     const closed = await scanInWorker(f.paths)
     assert.deepEqual(closed.errors, [])
-    assert.equal(closed.sessions.some((s) => s.presence?.state === 'running'), false)
+    assert.equal(
+      closed.sessions.some((s) => s.presence?.state === 'running'),
+      false
+    )
     assert.equal(statSync(writerPath).isFile(), true)
   } finally {
     f.close()
@@ -208,26 +231,40 @@ test('an old Claude cache entry is reparsed, and Codex finds a compressed fork b
     await scanInventory(f.paths)
     const cache = new DatabaseSync(f.paths.cache)
     const info = statSync(f.transcript, { bigint: true })
-    cache.prepare('UPDATE claude_cache SET signature=?, metadata=? WHERE path=?').run(
-      [info.dev, info.ino, info.size, info.ctimeNs, info.mtimeNs].join('/'), '{}', f.transcript)
+    cache
+      .prepare('UPDATE claude_cache SET signature=?, metadata=? WHERE path=?')
+      .run([info.dev, info.ino, info.size, info.ctimeNs, info.mtimeNs].join('/'), '{}', f.transcript)
     cache.close()
     const db = new DatabaseSync(f.sql)
     db.exec('ALTER TABLE threads ADD COLUMN attached_thread_parent_id')
     const plain = join(f.paths.codex, 'rollout.jsonl')
-    db.prepare('UPDATE threads SET rollout_path=?, attached_thread_parent_id=? WHERE id=?').run(plain, second, first)
+    db.prepare('UPDATE threads SET rollout_path=?, attached_thread_parent_id=? WHERE id=?').run(
+      plain,
+      second,
+      first
+    )
     db.close()
     const parent = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
-    writeFileSync(plain + '.zst', zstdCompressSync(Buffer.from(
-      JSON.stringify({ type: 'session_meta', payload: { id: first, forked_from_id: parent } }) + '\ninvalid tail')))
+    writeFileSync(
+      plain + '.zst',
+      zstdCompressSync(
+        Buffer.from(
+          JSON.stringify({ type: 'session_meta', payload: { id: first, forked_from_id: parent } }) +
+            '\ninvalid tail'
+        )
+      )
+    )
     const result = await scanInWorker(f.paths)
     assert.deepEqual(result.errors, [])
-    const claude = result.sessions.find(s => s.provider === 'claude')!
+    const claude = result.sessions.find((s) => s.provider === 'claude')!
     assert.equal(claude.title, 'Deep title')
     assert.equal(claude.parent?.parent, second)
-    const codex = result.sessions.find(s => s.provider === 'codex')!
+    const codex = result.sessions.find((s) => s.provider === 'codex')!
     assert.equal(codex.parent?.parent, parent)
     assert.equal(codex.attachedTo, second)
-  } finally { f.close() }
+  } finally {
+    f.close()
+  }
 })
 
 test('missing directories group by recorded path and remembered replacements survive a new catalog', async () => {
@@ -236,16 +273,26 @@ test('missing directories group by recorded path and remembered replacements sur
     rmSync(f.cwd, { recursive: true })
     const catalog = new Catalog(f.paths)
     const missing = await catalog.refresh()
-    assert.ok(missing.sessions.every(s => s.project === f.cwd && !s.projectExists))
+    assert.ok(missing.sessions.every((s) => s.project === f.cwd && !s.projectExists))
     const replacement = join(f.dir, 'replacement ; with spaces')
     mkdirSync(replacement)
     catalog.rememberDirectory(missing.sessions[0], replacement)
     const restored = await new Catalog(f.paths).refresh()
-    assert.ok(restored.sessions.every(s => s.replacementDirectory === replacement && s.cwd === f.cwd &&
-      !s.directoryExists && s.projectExists && s.project === replacement))
+    assert.ok(
+      restored.sessions.every(
+        (s) =>
+          s.replacementDirectory === replacement &&
+          s.cwd === f.cwd &&
+          !s.directoryExists &&
+          s.projectExists &&
+          s.project === replacement
+      )
+    )
     mkdirSync(f.cwd)
-    assert.ok((await catalog.refresh()).sessions.every(s => s.directoryExists && s.project === f.cwd))
-  } finally { f.close() }
+    assert.ok((await catalog.refresh()).sessions.every((s) => s.directoryExists && s.project === f.cwd))
+  } finally {
+    f.close()
+  }
 })
 
 test('a session with no recorded directory remembers its own replacement even when provider IDs collide', async () => {
@@ -257,10 +304,12 @@ test('a session with no recorded directory remembers its own replacement even wh
     db.close()
     const catalog = new Catalog(f.paths)
     const before = await catalog.refresh()
-    assert.ok(before.sessions.every(s => s.cwd === null))
-    catalog.rememberDirectory(before.sessions.find(s => s.provider === 'claude')!, f.cwd)
+    assert.ok(before.sessions.every((s) => s.cwd === null))
+    catalog.rememberDirectory(before.sessions.find((s) => s.provider === 'claude')!, f.cwd)
     const after = await new Catalog(f.paths).refresh()
-    assert.equal(after.sessions.find(s => s.provider === 'claude')?.replacementDirectory, f.cwd)
-    assert.equal(after.sessions.find(s => s.provider === 'codex')?.replacementDirectory, undefined)
-  } finally { f.close() }
+    assert.equal(after.sessions.find((s) => s.provider === 'claude')?.replacementDirectory, f.cwd)
+    assert.equal(after.sessions.find((s) => s.provider === 'codex')?.replacementDirectory, undefined)
+  } finally {
+    f.close()
+  }
 })

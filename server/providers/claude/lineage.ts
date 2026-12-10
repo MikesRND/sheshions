@@ -1,26 +1,42 @@
 type Row = {
-  type?: string, subtype?: string, sessionId?: string, sessions?: unknown,
-  continuedInSessionId?: string, forkedFrom?: { sessionId?: string } | null,
-  commandRun?: { command?: string } | null, content?: unknown
+  type?: string
+  subtype?: string
+  sessionId?: string
+  sessions?: unknown
+  continuedInSessionId?: string
+  forkedFrom?: { sessionId?: string } | null
+  commandRun?: { command?: string } | null
+  content?: unknown
 }
 
 export type ClaudeEvidence = {
-  parent: string, child: string, kind: 'fork' | 'continuation',
-  source: 'derived-from' | 'continued-in' | 'branch-command' | 'forkedFrom' | 'copied-prefix',
-  confidence: 'recorded' | 'candidate', line: number
+  parent: string
+  child: string
+  kind: 'fork' | 'continuation'
+  source: 'derived-from' | 'continued-in' | 'branch-command' | 'forkedFrom' | 'copied-prefix'
+  confidence: 'recorded' | 'candidate'
+  line: number
 }
 
 // Both IDs must come from the native command result. A copied command keeps its original child ID.
 const uuid = '([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})'
-const branchResult = new RegExp("You're now in the new one \\(" + uuid + '\\)\\. Back to the original: /resume ' + uuid + '\\b', 'i')
+const branchResult = new RegExp(
+  "You're now in the new one \\(" + uuid + '\\)\\. Back to the original: /resume ' + uuid + '\\b',
+  'i'
+)
 
 export function lineageReader(id: string) {
   const edges = new Map<string, ClaudeEvidence>()
   let line = 0
   let ownSeen = false
   let prefix = ''
-  function add(parent: string, child: string, kind: ClaudeEvidence['kind'],
-    source: ClaudeEvidence['source'], confidence: ClaudeEvidence['confidence']) {
+  function add(
+    parent: string,
+    child: string,
+    kind: ClaudeEvidence['kind'],
+    source: ClaudeEvidence['source'],
+    confidence: ClaudeEvidence['confidence']
+  ) {
     if (!parent || !child || parent === child) return
     const key = JSON.stringify([parent, child, kind, source])
     if (!edges.has(key)) edges.set(key, { parent, child, kind, source, confidence, line })
@@ -47,8 +63,13 @@ export function lineageReader(id: string) {
     if (row.type === 'continued-in' && typeof row.continuedInSessionId === 'string') {
       add(id, row.continuedInSessionId, 'continuation', 'continued-in', 'recorded')
     }
-    if (row.type === 'system' && row.subtype === 'local_command' && row.commandRun?.command === 'branch' &&
-        typeof row.content === 'string' && row.content.startsWith('<local-command-stdout>Branched session ')) {
+    if (
+      row.type === 'system' &&
+      row.subtype === 'local_command' &&
+      row.commandRun?.command === 'branch' &&
+      typeof row.content === 'string' &&
+      row.content.startsWith('<local-command-stdout>Branched session ')
+    ) {
       const match = branchResult.exec(row.content)
       if (match?.[1] === id) add(match[2], id, 'fork', 'branch-command', 'recorded')
     }

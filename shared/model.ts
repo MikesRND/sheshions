@@ -2,8 +2,12 @@ export type Provider = 'claude' | 'codex'
 export type RegistrationEvidence = { path: string; modifiedAt: number; scope: string }
 export type Presence = { state: 'absent' | 'running' | 'unknown'; evidence: RegistrationEvidence[] }
 export type Lineage = {
-  parent: string; child: string; kind: 'fork' | 'continuation' | 'subagent'
-  source: string; confidence: 'recorded' | 'candidate'; line?: number
+  parent: string
+  child: string
+  kind: 'fork' | 'continuation' | 'subagent'
+  source: string
+  confidence: 'recorded' | 'candidate'
+  line?: number
 }
 export type Session = {
   provider: Provider
