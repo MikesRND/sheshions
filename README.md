@@ -1,36 +1,42 @@
 # Sheshions
 
-Browse local Claude Code and Codex sessions by project and resume them in a named Windows Terminal tab.
+Sheshions is a local dashboard for Claude Code and Codex sessions in WSL. Find a conversation by project, see where it branched, and resume it in a named Windows Terminal tab in its original working directory.
 
-## Run in WSL
+## Get started
 
-Use Node 22.18 or newer. From the repository root, run the following in the WSL shell you normally use for Claude and Codex.
+Use Node.js 22.18 or later and npm in WSL. To resume sessions, make sure the provider CLI (`claude` or `codex`) and Windows Terminal (`wt.exe`) are on your WSL shell’s `PATH`. Codex running detection also uses the Linux `flock` utility.
 
 ```sh
+git clone https://github.com/MikesRND/sheshions.git
+cd sheshions
 npm ci
 npm start
 ```
 
-Open **http://127.0.0.1:4381** in the Windows browser. If the earlier Claude spike is using that port, stop its server first. The dashboard reads existing sessions on first load and refreshes when the browser regains focus. Use **Refresh** for an immediate scan.
+Open the [dashboard](http://127.0.0.1:4381) in your Windows browser. Keep the WSL process running while you use it. Press Ctrl+C in that shell to stop the server.
 
-**Running** means Claude has a live session registration or Codex holds the thread’s writer lock, including while it waits for your next prompt. This works for sessions opened directly in WSL. **Open** reports when the session is already open. For Codex, Sheshions checks the lock with the WSL `flock` utility on refresh, before opening a tab, and again before the tab starts Codex.
+## Find and resume a session
 
-Select a project or search by title, directory or session ID. Claude SDK sessions are visible by default. **Filters** lets you hide them or include Codex subagents and archived sessions. The browser remembers these choices and the provider selection.
+- Choose a project in the sidebar, or press `/` to search by title, path, or session ID. The list refreshes when you return to the browser. Select **Refresh** to scan immediately.
+- Use **Filters** to include archived sessions and Codex subagents or hide Claude SDK sessions. The browser remembers your choices.
+- Forks appear under their parents. Select a title to inspect its session ID, directory, and parent evidence. A continuation opens at its latest part. Expand **parts** to resume an earlier one.
+- Select **Open** to resume in Windows Terminal. **Running** means Sheshions detected an active Claude registration or Codex writer lock. If the session is already running, continue in its existing terminal.
+- If a working directory has moved, choose a project or enter an existing absolute WSL path. Select **Open here** to confirm that checkout. You can save the replacement for future opens.
 
-Forks appear beneath their parents. A dimmed ancestor provides context for a matching session. **Possible fork** indicates inferred ancestry. Click a session title to inspect the evidence. A continuation row opens its last segment. Expand **parts** to open an earlier segment.
+## Read-only access and local data
 
-**Open** normally uses the recorded working directory. When it has gone, its sessions stay together under the missing project or directory. Choose an existing project or type an absolute WSL path, then click **Open here**. You can remember the replacement for other sessions from the same original directory. When there is no recorded directory, the choice applies to that session alone. Recovery uses the selected checkout and the scanned transcript path for Claude.
+Run `npm start -- --read-only` to browse with launching disabled. To print the inventory as JSON, including session titles and directories, run `node server/main.ts --list`.
 
-## Read-only use
+Sheshions reads Claude sessions from `~/.claude` and Codex sessions from `~/.codex`. It respects `CLAUDE_CONFIG_DIR` and `CODEX_HOME`. The dashboard listens on `127.0.0.1` and stores its own cache, directory choices, and launch records in `~/.local/share/sheshions`.
 
-For a dashboard with terminal launch disabled, run `npm start -- --read-only`. For a JSON inventory without a listener or a persistent metadata cache, run `node server/main.ts --list`. Session titles and directory names are included in the output.
+| Setting | Purpose |
+| --- | --- |
+| `SHESHIONS_PORT` | Change the dashboard port (default `4381`). |
+| `SHESHIONS_DATA_DIR` | Choose where Sheshions stores its data. |
+| `SHESHIONS_CLAUDE_HOME` / `SHESHIONS_CODEX_HOME` | Browse alternate session stores. Setting either enables read-only mode. |
 
-Claude transcripts, sidecars and PID records are read from the Claude configuration directory. Codex metadata comes from its newest numbered state database and the first record of each plain or zstd-compressed rollout. Guardian reviews and nested Claude subagent transcripts are excluded. The dashboard stores its metadata cache, project roots, remembered directories and launch attempts under `~/.local/share/sheshions`.
+## Contributing
 
-`SHESHIONS_PORT` sets the loopback port. `SHESHIONS_DATA_DIR` overrides the dashboard’s own data directory. `SHESHIONS_CLAUDE_HOME` and `SHESHIONS_CODEX_HOME` select test stores and disable terminal launching.
+Run `npm run verify` to check formatting, lint, types, tests, and the production build. Use `npm run format` to apply formatting and safe fixes. GitHub Actions runs verification on Node 22, 24, and 26.
 
-## Development checks
-
-Run `npm ci` and `npm run verify` before pushing. The same command runs in GitHub Actions on Ubuntu with Node 22, 24 and 26. It checks formatting, imports, lint errors and TypeScript, runs the scanner, API and launcher tests, and builds the dashboard. Use `npm run format` to apply formatting and safe fixes locally.
-
-CI also checks the npm registry for high or critical dependency advisories. Dependabot checks npm dependencies and pinned GitHub Actions weekly. The Windows Terminal smoke test still runs on a WSL desktop.
+Open a pull request with a Conventional Commit title, such as `fix(launcher): preserve the working directory` or `docs: clarify read-only mode`. Use `!` before the colon for a breaking change. Squash each PR into one commit on `main` using its title as the commit subject. [Conventional Commits specification](https://www.conventionalcommits.org/en/v1.0.0/)

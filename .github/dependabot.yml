@@ -1,6 +1,8 @@
 version: 2
 updates:
   - package-ecosystem: npm
+    commit-message:
+      prefix: "chore(deps)"
     directories:
       - /
       - /spike
@@ -10,6 +12,8 @@ updates:
       minor-and-patch:
         update-types: [minor, patch]
   - package-ecosystem: github-actions
+    commit-message:
+      prefix: "ci(deps)"
     directory: /
     schedule:
       interval: weekly
