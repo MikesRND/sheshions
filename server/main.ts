@@ -1,0 +1,147 @@
+import { execFile } from 'node:child_process'
+import { constants, accessSync, statSync } from 'node:fs'
+import { chmod, mkdir, readFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import { homedir } from 'node:os'
+import { delimiter, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { sessionApi } from './api.ts'
+import { body, listenPrivate } from './http.ts'
+import { Catalog, scanInWorker } from './inventory.ts'
+import { Launches, observeSessions } from './launches.ts'
+import { runShim, targetForShim, terminalArgs } from './launcher.ts'
+
+const state = join(homedir(), '.local/state/sheshions')
+const socket = join(state, 'shim.sock')
+const data = resolve(process.env.SHESHIONS_DATA_DIR || join(homedir(), '.local/share/sheshions'))
+const script = fileURLToPath(import.meta.url)
+const paths = {
+  claude: resolve(
+    process.env.SHESHIONS_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')
+  ),
+  codex: resolve(process.env.SHESHIONS_CODEX_HOME || process.env.CODEX_HOME || join(homedir(), '.codex')),
+  cache: join(data, 'metadata.sqlite')
+}
+
+function executable(name: string) {
+  for (const dir of (process.env.PATH ?? '').split(delimiter).filter(Boolean)) {
+    const path = resolve(dir, name)
+    try {
+      accessSync(path, constants.X_OK)
+      if (statSync(path).isFile()) return path
+    } catch {
+      /* keep searching PATH */
+    }
+  }
+  throw Error(name + ' is unavailable on the dashboard PATH')
+}
+
+async function serve() {
+  process.umask(0o077)
+  const dist = fileURLToPath(new URL('../web/dist/', import.meta.url))
+  const index = await readFile(join(dist, 'index.html'))
+  const port = Number(process.env.SHESHIONS_PORT || 4381)
+  const host = '127.0.0.1:' + port
+  const distro = process.env.WSL_DISTRO_NAME
+  const readOnly =
+    process.argv.includes('--read-only') ||
+    !!(process.env.SHESHIONS_CLAUDE_HOME || process.env.SHESHIONS_CODEX_HOME)
+  let wt: string | undefined
+  if (distro && !readOnly) {
+    try {
+      wt = executable('wt.exe')
+    } catch {
+      /* browsing still works */
+    }
+  }
+  await mkdir(data, { recursive: true, mode: 0o700 })
+  const fixtureStores = process.env.SHESHIONS_CLAUDE_HOME || process.env.SHESHIONS_CODEX_HOME
+  const catalog = new Catalog(fixtureStores ? { ...paths, cache: ':memory:' } : paths)
+  const launches = new Launches(wt ? join(data, 'sheshions.sqlite') : ':memory:', observeSessions(paths))
+  const api = sessionApi({
+    catalog,
+    launches,
+    host,
+    canLaunch: !!wt,
+    cli: executable,
+    launch(target, token) {
+      if (!wt || !distro) throw Error('Windows Terminal is unavailable')
+      execFile(wt, terminalArgs(target, token, distro, process.execPath, script), (e) => {
+        if (e) launches.launchFailed(token, 'Windows Terminal could not start the tab')
+      })
+    }
+  })
+  let ready = false
+  const http = createServer(async (req, res) => {
+    if (req.headers.host !== host) {
+      res.writeHead(403).end()
+      return
+    }
+    if (!ready) {
+      res.writeHead(503).end()
+      return
+    }
+    if (req.url?.startsWith('/api/')) {
+      await api(req, res)
+      return
+    }
+    if (req.method !== 'GET') {
+      res.writeHead(404).end()
+      return
+    }
+    if (req.url === '/') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' }).end(index)
+      return
+    }
+    const asset = /^\/assets\/([a-zA-Z0-9_-]+\.(js|css))$/.exec(req.url ?? '')
+    if (asset) {
+      try {
+        const bytes = await readFile(join(dist, 'assets', asset[1]))
+        res.writeHead(200, { 'Content-Type': asset[2] === 'js' ? 'text/javascript' : 'text/css' }).end(bytes)
+        return
+      } catch {
+        /* unknown asset */
+      }
+    }
+    res.writeHead(404).end()
+  })
+  const shim = createServer(async (req, res) => {
+    if (!ready || req.method !== 'POST' || req.url !== '/report') {
+      res.writeHead(404).end()
+      return
+    }
+    try {
+      const result = launches.report(await body(req))
+      res.end(JSON.stringify(result.target ? { ...result, target: targetForShim(result.target) } : result))
+    } catch {
+      res.writeHead(400).end()
+    }
+  })
+  try {
+    http.listen(port, '127.0.0.1')
+    await once(http, 'listening')
+    if (wt) {
+      await mkdir(state, { recursive: true, mode: 0o700 })
+      await chmod(state, 0o700)
+      await listenPrivate(shim, socket)
+    }
+    ready = true
+  } catch (e) {
+    if (http.listening) http.close()
+    if (shim.listening) shim.close()
+    launches.db.close()
+    throw e
+  }
+  console.log('Sheshions is available at http://' + host + (wt ? '' : ' (read-only)'))
+}
+
+try {
+  if (process.argv[2] === '--shim') await runShim(socket, process.argv[3])
+  else if (process.argv.includes('--list'))
+    console.log(JSON.stringify(await scanInWorker({ ...paths, cache: ':memory:' })))
+  else await serve()
+} catch (e) {
+  console.error(e instanceof Error ? e.message : e)
+  process.exitCode = 1
+}

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Claude launch check</title>
+<style>
+  :root {color-scheme:light dark;font:17px/1.5 Inter,system-ui,sans-serif} body {margin:8vh auto;padding:0 1rem;max-width:44rem}
+  button {font:inherit;padding:.45rem .85rem} dt {font-weight:600} dd {margin:0 0 .6rem;overflow-wrap:anywhere}
+</style>
+<h1>Claude launch check</h1>
+<p>Double-click Open. Compare the tab title and Claude’s <code>/status</code> with the values below.
+Select Open again while Claude is running. Then exit Claude and select Open to test reopening.</p>
+<button id="open">Open</button> <button id="retry" hidden>Retry pending tab</button>
+<button id="release" hidden>Release reservation</button>
+<p role="status" id="message"></p>
+<dl><dt>Launch state</dt><dd id="state"></dd><dt>Attempts this session</dt><dd id="count"></dd>
+<dt>Claude PID / registered</dt><dd id="process"></dd><dt>Expected tab title</dt><dd id="title"></dd>
+<dt>CLI PATH matches the dashboard shell</dt><dd id="samePath"></dd>
+<dt>Session ID</dt><dd id="sessionId"></dd><dt>Working directory</dt><dd id="cwd"></dd></dl>
+<script>
+  const el = id => document.getElementById(id)
+  let current = {}
+  async function refresh() {
+    const r = await fetch('/status')
+    if (!r.ok) throw Error('Status unavailable')
+    current = await r.json()
+    for (const key of ['state','count','title','sessionId','cwd']) el(key).textContent = current[key]
+    el('process').textContent = (current.child || '—') + ' / ' + (current.registered ? 'yes' : 'no')
+    el('samePath').textContent = current.samePath == null ? '—' : current.samePath ? 'yes' : 'no'
+    el('retry').hidden = current.state !== 'pending'
+    el('release').hidden = current.state !== 'uncertain'
+    if (current.error) el('message').textContent = current.error
+  }
+  for (const action of ['open','retry','release']) el(action).onclick = async () => {
+    if (action === 'release' && !confirm('A Claude process may still be writing. Release only after checking that it has exited.')) return
+    try {
+      const response = await fetch('/'+action,{method:'POST',headers:{'X-Sheshions-Spike':'1'},body:JSON.stringify({id:current.id})})
+      el('message').textContent = await response.text()
+      await refresh()
+    } catch (e) { el('message').textContent = String(e) }
+  }
+  const poll = () => refresh().catch(e => { el('message').textContent = String(e) })
+  poll();setInterval(poll,750)
+</script>
+</html>

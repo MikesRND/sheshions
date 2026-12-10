@@ -1,0 +1,195 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { duplexPair } from 'node:stream'
+import { text } from 'node:stream/consumers'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import type { Session } from '../shared/model.ts'
+import { sessionApi } from '../server/api.ts'
+import { Launches, observeSessions } from '../server/launches.ts'
+import type { Observation, Target } from '../server/launches.ts'
+import { identify } from '../server/providers/claude/live.ts'
+
+const host = '127.0.0.1:4381'
+const origin = 'http://' + host
+const id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+function setup(observe?: Observation) {
+  const session: Session = {
+    id,
+    provider: 'claude',
+    cwd: tmpdir(),
+    project: tmpdir(),
+    title: 'Fixture',
+    directoryExists: true,
+    updatedAt: 1000,
+    archived: false,
+    agent: false,
+    approximate: false
+  }
+  const rows = [session, { ...session, provider: 'codex' as const, title: 'Second provider' }]
+  const targets: Target[] = []
+  const remembered: [Session, string][] = []
+  const tokens: string[] = []
+  const guards = new Launches(':memory:', observe ?? {
+    boot: 'fixture',
+    alive: () => true,
+    registered: () => undefined,
+    presence: () => 'absent',
+    codexPresence: () => 'absent'
+  })
+  const app = createServer(
+    sessionApi({
+      host,
+      launches: guards,
+      canLaunch: true,
+      catalog: {
+        rememberDirectory(session, path) { remembered.push([session, path]) },
+        refresh: async () => ({ sessions: rows, errors: [], scannedAt: 1000 }),
+        find: (p, id) => rows.find((s) => s.provider === p && s.id === id)
+      },
+      cli: (name) => '/usr/bin/' + name,
+      launch(t, token) { targets.push(t); tokens.push(token) }
+    })
+  )
+  async function request(method: string, path: string, data?: unknown, allowed = true, hostname = host) {
+    const raw = data === undefined ? '' : JSON.stringify(data)
+    const [client, peer] = duplexPair()
+    app.emit('connection', peer)
+    const result = text(client)
+    client.write(
+      method +
+        ' ' +
+        path +
+        ' HTTP/1.0\r\nHost: ' +
+        hostname +
+        '\r\nConnection: close\r\n' +
+        (allowed ? 'Origin: ' + origin + '\r\nX-Sheshions: 1\r\n' : '') +
+        'Content-Length: ' +
+        Buffer.byteLength(raw) +
+        '\r\n\r\n' +
+        raw
+    )
+    const response = await result
+    const offset = response.indexOf('\r\n\r\n')
+    return { status: Number(response.split(' ')[1]), value: JSON.parse(response.slice(offset + 4)) }
+  }
+  return { session, rows, targets, tokens, guards, request, remembered }
+}
+
+test('the list and Open share provider-scoped IDs and server-resolved launch arguments', async () => {
+  const f = setup()
+  try {
+    const tree = await f.request('GET', '/api/tree')
+    assert.equal(tree.status, 200)
+    assert.deepEqual(
+      tree.value.sessions.map((s: Session) => s.provider),
+      ['claude', 'codex']
+    )
+    const input = { provider: 'codex', id, cwd: '/client-supplied', cli: '/invalid' }
+    const [first, second] = await Promise.all([
+      f.request('POST', '/api/open', input),
+      f.request('POST', '/api/open', input)
+    ])
+    assert.equal(first.status, 200)
+    assert.equal(second.status, 200)
+    assert.deepEqual(f.targets, [
+      { provider: 'codex', sessionId: id, cwd: tmpdir(), title: 'Second provider', cli: '/usr/bin/codex' }
+    ])
+    assert.equal(
+      (await f.request('POST', '/api/open', { ...input, id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' })).status,
+      404
+    )
+    assert.equal((await f.request('POST', '/api/open', input, false)).status, 403)
+    assert.equal((await f.request('GET', '/api/tree', undefined, true, 'invalid.example')).status, 403)
+  } finally {
+    f.guards.db.close()
+  }
+})
+
+test('a missing session directory requires confirmation of the exact existing project', async () => {
+  const f = setup()
+  try {
+    f.session.cwd = join(tmpdir(), 'missing-sheshions-session-' + id)
+    const input = { provider: 'claude', id }
+    const prompt = await f.request('POST', '/api/open', input)
+    assert.equal(prompt.status, 409)
+    assert.equal(prompt.value.confirmDirectory, tmpdir())
+    assert.equal((await f.request('POST', '/api/open', { ...input, confirmDirectory: '/' })).status, 409)
+    assert.equal(f.targets.length, 0)
+    assert.equal((await f.request('POST', '/api/open', { ...input, confirmDirectory: tmpdir() })).status, 200)
+    assert.equal(f.targets[0].cwd, tmpdir())
+  } finally {
+    f.guards.db.close()
+  }
+})
+
+test('Codex Open, Retry and shim claim check the current writer even with a stale session list', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'sheshions-open-codex-'))
+  const f = setup(observeSessions({ claude: home, codex: home }))
+  const input = { provider: 'codex', id }
+  const open = () => f.request('POST', '/api/open', input)
+  const locks = join(home, 'thread-writer-locks')
+  mkdirSync(locks)
+  const lock = join(locks, id + '.lock')
+  writeFileSync(lock, '')
+  const fd = openSync(lock, 'r')
+  const flock = (action: string) => execFileSync('flock', [action, '--nonblock', '0'], { stdio: [fd, 'ignore', 'pipe'] })
+  try {
+    await f.request('GET', '/api/tree')
+    flock('--exclusive')
+    const blocked = await open()
+    assert.equal(blocked.status, 409)
+    assert.equal(blocked.value.error, 'Codex is already open')
+    assert.equal(f.targets.length, 0)
+
+    flock('--unlock')
+    const pending = await open()
+    assert.equal(pending.status, 200)
+    flock('--exclusive')
+    const retry = await f.request('POST', '/api/open', { ...input, action: 'retry', attemptId: pending.value.attemptId })
+    assert.equal(retry.status, 409)
+    assert.equal(f.targets.length, 1)
+    const claim = { event: 'claim' as const, token: f.tokens[0], owner: identify(process.pid)!, claim: 'shim' }
+    assert.equal(f.guards.report(claim).granted, false)
+    assert.equal(f.guards.status(f.targets[0]).error, 'Codex is already open')
+
+    flock('--unlock')
+    rmSync(lock)
+    symlinkSync(lock, lock)
+    const unknown = await open()
+    assert.equal(unknown.status, 409)
+    assert.match(unknown.value.error, /lock could not be checked/)
+    assert.equal(f.targets.length, 1)
+    rmSync(lock)
+    assert.equal((await open()).status, 200)
+    assert.equal(f.targets.length, 2)
+  } finally {
+    closeSync(fd)
+    f.guards.db.close()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('recovery validates typed directories and resolves the Claude transcript entirely on the server', async () => {
+  const f = setup()
+  const dir = mkdtempSync(join(tmpdir(), 'sheshions-recovery ; '))
+  try {
+    Object.assign(f.session, { cwd: null, project: null, transcriptPath: join(dir, id + '.jsonl') })
+    const open = (extra: object) => f.request('POST', '/api/open', { provider: 'claude', id, ...extra })
+    assert.equal((await open({})).value.chooseDirectory, true)
+    const choice = { originalDirectory: null, replacementDirectory: dir, rememberDirectory: true, transcriptPath: '/forged' }
+    for (const invalid of ['relative', join(dir, 'missing'), 123])
+      assert.equal((await open({ ...choice, replacementDirectory: invalid })).status, 400)
+    assert.equal((await open({ ...choice, originalDirectory: '/stale' })).status, 409)
+    assert.equal(f.targets.length, 0)
+    assert.equal(f.remembered.length, 0)
+    assert.equal((await open(choice)).status, 200)
+    assert.equal(f.targets[0].cwd, dir)
+    assert.equal(f.targets[0].sessionId, id)
+    assert.equal(f.targets[0].transcriptPath, f.session.transcriptPath)
+    assert.deepEqual(f.remembered, [[f.session, dir]])
+  } finally { f.guards.db.close(); rmSync(dir, { recursive: true, force: true }) }
+})

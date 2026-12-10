@@ -1,0 +1,101 @@
+import { spawn } from 'node:child_process'
+import { realpathSync } from 'node:fs'
+import { request } from 'node:http'
+import { createHash, randomUUID } from 'node:crypto'
+import { resolve } from 'node:path'
+import { identify } from './providers/claude/live.ts'
+import type { ShimRequest, Target } from './launches.ts'
+
+export function pathFingerprint(env = process.env) {
+  return createHash('sha256').update(env.PATH ?? '').digest('hex')
+}
+
+// Send the server's CLI settings in the private grant, including on retries of old saved targets.
+export function targetForShim(target: Target, env = process.env) {
+  return { ...target, shellPath: env.PATH,
+    codexHome: target.provider === 'codex' && env.CODEX_HOME ? resolve(env.CODEX_HOME) : undefined,
+    claudeConfigDir: target.provider === 'claude' && env.CLAUDE_CONFIG_DIR ? resolve(env.CLAUDE_CONFIG_DIR) : undefined }
+}
+
+export function environmentForCli(target: ReturnType<typeof targetForShim>, tab = process.env) {
+  const env = { ...tab }
+  if (target.shellPath !== undefined) env.PATH = target.shellPath
+  if (target.provider === 'claude') {
+    if (target.claudeConfigDir) env.CLAUDE_CONFIG_DIR = target.claudeConfigDir
+    else delete env.CLAUDE_CONFIG_DIR
+  } else {
+    if (target.codexHome) env.CODEX_HOME = target.codexHome
+    else delete env.CODEX_HOME
+  }
+  return env
+}
+
+export function terminalArgs(target: Target, token: string, distro: string, node: string, shim: string) {
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._ -]*$/.test(distro) || !/^[a-f0-9-]{36}$/.test(token) ||
+      ![node, shim].every(p => /^\/[a-zA-Z0-9/._+ -]+$/.test(p))) throw new Error('Invalid WSL launcher argument')
+  if (!/^[a-fA-F0-9-]{36}$/.test(target.sessionId)) throw new Error('Invalid session ID')
+  const alias = target.title.replace(/[^a-zA-Z0-9._-]+/g, ' ').trim().replace(/^-+/, '').trim()
+  const title = (alias.slice(0, 64) || target.provider) + ' ' + target.sessionId.slice(-8)
+  return ['-w', '0', 'new-tab', '--title', title, '--suppressApplicationTitle', 'wsl.exe',
+    '-d', distro, '--cd', '~', '--exec', node, shim, '--shim', token]
+}
+
+async function send(socketPath: string, body: ShimRequest): Promise<{ granted: boolean, target?: ReturnType<typeof targetForShim> }> {
+  return await new Promise((ok, fail) => {
+    const req = request({ socketPath, method: 'POST', path: '/report', signal: AbortSignal.timeout(3500) }, res => {
+      let raw = ''
+      res.setEncoding('utf8').on('data', chunk => { raw += chunk })
+      res.on('error', fail)
+      res.on('end', () => {
+        try {
+          if (res.statusCode !== 200) throw new Error('Launch server returned ' + res.statusCode)
+          ok(JSON.parse(raw))
+        } catch (err) { fail(err) }
+      })
+    })
+    req.on('error', fail)
+    req.end(JSON.stringify(body))
+  })
+}
+
+export async function runShim(socket: string, token: string, transport = send) {
+  const owner = identify(process.pid)
+  if (!owner) throw new Error('Cannot identify the launch process')
+  const common = { token, owner, claim: randomUUID() }
+  const report = (event: ShimRequest['event'], extra: Partial<ShimRequest> = {}) => {
+    const body = { ...common, event, ...extra }
+    return transport(socket, body).catch(() => transport(socket, body))
+  }
+  const grant = await report('claim').catch(() => {
+    throw new Error('Launch server unreachable. This tab did not start a CLI.')
+  })
+  if (!grant.granted || !grant.target) throw new Error('Launch refused. Return to the dashboard.')
+  const target = grant.target
+  const env = environmentForCli(target)
+  let child: ReturnType<typeof spawn>
+  try {
+    const args = target.provider === 'claude' ? ['--resume', target.transcriptPath ?? target.sessionId] : ['resume', target.sessionId, '-C', target.cwd]
+    child = spawn(target.cli, args, { cwd: target.cwd, stdio: 'inherit', env })
+  } catch (error) {
+    await report('failed', { error: String(error) })
+    throw error
+  }
+  // Install both handlers before yielding. A CLI may fail or exit immediately.
+  const finished = new Promise<{ code: number, error?: Error }>(done => {
+    child.once('error', error => done({ code: 1, error }))
+    child.once('exit', code => done({ code: code ?? 1 }))
+  })
+  const identity = child.pid ? identify(child.pid) : null
+  const evidence: Partial<ShimRequest> = {}
+  if (identity) {
+    evidence.child = identity
+    evidence.pathFingerprint = pathFingerprint(env)
+    try { evidence.direct = realpathSync('/proc/' + identity.pid + '/exe') === realpathSync(target.cli) } catch { /* child exited */ }
+    await report('started', evidence).catch(e => console.error('Start report:', e.message))
+  }
+  const result = await finished
+  await report(result.error ? 'failed' : 'exit', { ...evidence, error: result.error?.message })
+    .catch(e => console.error('Exit report:', e.message))
+  if (result.error) throw result.error
+  process.exitCode = result.code
+}

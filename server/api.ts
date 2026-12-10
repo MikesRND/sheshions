@@ -1,0 +1,104 @@
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { Provider, Session, SessionList } from '../shared/model.ts'
+import { uuid } from '../shared/model.ts'
+import { body } from './http.ts'
+import { directoryExists } from './inventory.ts'
+import type { Catalog } from './inventory.ts'
+import type { Action, Launches, Target } from './launches.ts'
+
+type Services = {
+  catalog: Pick<Catalog, 'refresh' | 'find' | 'rememberDirectory'>
+  launches: Launches
+  canLaunch: boolean
+  cli: (provider: Provider) => string
+  launch: (target: Target, token: string) => void
+  host: string
+}
+const actions = new Set<Action>(['open', 'retry', 'release'])
+function json(res: ServerResponse, code: number, value: unknown) {
+  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' })
+  res.end(JSON.stringify(value))
+}
+function identity(s: Session): Target {
+  return { provider: s.provider, sessionId: s.id, cwd: s.cwd ?? '', title: s.title, cli: '' }
+}
+
+export function sessionApi(services: Services) {
+  return async (req: IncomingMessage, res: ServerResponse) => {
+    const { catalog, launches, host } = services
+    if (req.headers.host !== host) return json(res, 403, { error: 'Invalid host' })
+    res.setHeader('Cache-Control', 'no-store')
+    try {
+      if (req.method === 'GET' && req.url === '/api/tree') {
+        launches.refreshActive()
+        const snapshot = await catalog.refresh()
+        const list: SessionList = {
+          ...snapshot,
+          canLaunch: services.canLaunch,
+          sessions: snapshot.sessions.map(({ transcriptPath, ...s }) => {
+            const { id, state, error } = launches.status(identity(s))
+            return id ? { ...s, launch: { id, state, error } } : s
+          })
+        }
+        return json(res, 200, list)
+      }
+      if (req.method !== 'POST' || req.url !== '/api/open') return json(res, 404, { error: 'Unknown endpoint' })
+      if (req.headers.origin !== 'http://' + host || req.headers['x-sheshions'] !== '1')
+        return json(res, 403, { error: 'Invalid origin or request header' })
+      const input = await body(req)
+      if (
+        !input ||
+        !['claude', 'codex'].includes(input.provider) ||
+        typeof input.id !== 'string' ||
+        !uuid.test(input.id) ||
+        !actions.has(input.action ?? 'open')
+      )
+        return json(res, 400, { error: 'Invalid session or action' })
+      const session = catalog.find(input.provider, input.id)
+      if (!session) return json(res, 404, { error: 'Session unavailable. Refresh the list.' })
+      if (!services.canLaunch)
+        return json(res, 409, { error: 'Terminal launching is unavailable in this dashboard.' })
+      const target = identity(session)
+      const action: Action = input.action ?? 'open'
+      if (action !== 'release') {
+        if (input.replacementDirectory !== undefined &&
+            (input.originalDirectory !== session.cwd || directoryExists(session.cwd)))
+          return json(res, 409, { error: 'The original working directory has changed. Refresh and open the session again.' })
+        if (!directoryExists(target.cwd)) {
+          const suggested = [session.replacementDirectory, session.project].find(directoryExists)
+          if (input.replacementDirectory !== undefined) {
+            if (!directoryExists(input.replacementDirectory))
+              return json(res, 400, { error: 'Choose an existing absolute WSL directory.' })
+            target.cwd = input.replacementDirectory
+          } else if (suggested && input.confirmDirectory === suggested) target.cwd = suggested
+          else
+            return json(res, 409, {
+              chooseDirectory: true, confirmDirectory: suggested,
+              error: 'Choose a replacement directory. The session will use the checkout in that directory.'
+            })
+          if (session.provider === 'claude') target.transcriptPath = session.transcriptPath
+        }
+        target.cli = services.cli(session.provider)
+      }
+      const result = launches.request(target, action, input.attemptId)
+      if (result.token) {
+        try {
+          if (action !== 'release' && input.replacementDirectory === target.cwd && input.rememberDirectory === true)
+            catalog.rememberDirectory(session, target.cwd)
+          services.launch(target, result.token)
+        } catch (e) {
+          launches.launchFailed(result.token, String(e))
+          throw e
+        }
+      }
+      const status = launches.status(target)
+      json(res, result.reason ? 409 : 200, {
+        state: status.state,
+        attemptId: status.id,
+        error: result.reason ?? status.error
+      })
+    } catch (e) {
+      json(res, 400, { error: e instanceof Error ? e.message : String(e) })
+    }
+  }
+}

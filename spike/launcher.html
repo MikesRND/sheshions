@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sheshions launch test</title>
+<style>
+  :root { color-scheme: light dark; font: 17px/1.5 "Inter", system-ui, sans-serif }
+  body { max-width: 44rem; margin: 8vh auto; padding: 0 1.25rem }
+  h1 { font-size: 1.65rem }
+  button { font: inherit; font-weight: 600; padding: .55rem 1.1rem; cursor: pointer }
+  dt { font-weight: 600; margin-top: .7rem }
+  dd { margin: 0; overflow-wrap: anywhere }
+  code { font-size: .9em }
+</style>
+<h1>Windows Terminal launch test</h1>
+<p>Double-click Open. Expect one new tab and one disposable Codex fork. No prompt needs to be sent.</p>
+<button id="open" type="button">Open fork</button>
+<p id="phase" role="status">Ready</p>
+<dl>
+  <dt>Open requests / launch attempts</dt><dd id="counts">0 / 0</dd>
+  <dt>Expected tab title</dt><dd id="title">—</dd>
+  <dt>Expected session ID</dt><dd id="id">—</dd>
+  <dt>Expected working directory</dt><dd id="cwd">—</dd>
+  <dt>Directory reported by the terminal launcher</dt><dd id="actual">—</dd>
+</dl>
+<p>Once Codex opens, compare the tab title and the session ID and directory shown by <code>/status</code> with the expected values above.</p>
+<script>
+  const byId = id => document.getElementById(id)
+  async function refresh() {
+    const response = await fetch('/status')
+    if (!response.ok) throw new Error(await response.text())
+    const state = await response.json()
+    byId('phase').textContent = state.error || state.phase
+    byId('counts').textContent = state.requests + ' / ' + state.launches
+    for (const key of ['title', 'id', 'cwd']) byId(key).textContent = state[key] || '—'
+    byId('actual').textContent = state.tab?.cwd || '—'
+  }
+  function showError(error) { byId('phase').textContent = String(error) }
+  byId('open').addEventListener('click', async () => {
+    try {
+      const response = await fetch('/open', { method: 'POST', headers: { 'X-Sheshions-Spike': '1' } })
+      if (!response.ok) throw new Error(await response.text())
+      await refresh()
+    } catch (error) { showError(error) }
+  })
+  setInterval(() => refresh().catch(showError), 750)
+</script>
+</html>
