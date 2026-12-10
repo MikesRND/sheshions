@@ -11,12 +11,12 @@ import { sessionApi } from '../server/api.ts'
 import type { Observation, Target } from '../server/launches.ts'
 import { Launches, observeSessions } from '../server/launches.ts'
 import { identify } from '../server/providers/claude/live.ts'
-import type { Session } from '../shared/model.ts'
+import { aliasMaxLength, type Session } from '../shared/model.ts'
 
 const host = '127.0.0.1:4381'
 const origin = 'http://' + host
 const id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
-function setup(observe?: Observation) {
+function setup(observe?: Observation, canRename = true) {
   const session: Session = {
     id,
     provider: 'claude',
@@ -48,7 +48,11 @@ function setup(observe?: Observation) {
       host,
       launches: guards,
       canLaunch: true,
+      canRename,
       catalog: {
+        setAlias(session, alias) {
+          session.alias = alias || undefined
+        },
         rememberDirectory(session, path) {
           remembered.push([session, path])
         },
@@ -86,6 +90,69 @@ function setup(observe?: Observation) {
   }
   return { session, rows, targets, tokens, guards, request, remembered }
 }
+
+test('either running provider can be renamed locally and its next Open uses the saved alias', async () => {
+  let running = true
+  const presence = () => (running ? ('running' as const) : ('absent' as const))
+  const f = setup({
+    boot: 'fixture',
+    alive: () => true,
+    registered: () => undefined,
+    presence,
+    codexPresence: presence
+  })
+  try {
+    for (const provider of ['claude', 'codex']) {
+      const session = { provider, id }
+      const alias = provider + ' — notes; Δ'
+      assert.equal((await f.request('POST', '/api/alias', { ...session, alias: '  ' + alias })).status, 200)
+      assert.equal((await f.request('POST', '/api/open', session)).status, 409)
+    }
+    assert.equal(f.targets.length, 0)
+    const list = await f.request('GET', '/api/tree')
+    assert.deepEqual(
+      list.value.sessions.map((s: Session) => [s.title, s.alias]),
+      [
+        ['Fixture', 'claude — notes; Δ'],
+        ['Second provider', 'codex — notes; Δ']
+      ]
+    )
+    running = false
+    await f.request('POST', '/api/alias', { provider: 'codex', id, alias: ' ' })
+    for (const provider of ['claude', 'codex'])
+      assert.equal((await f.request('POST', '/api/open', { provider, id })).status, 200)
+    assert.deepEqual(
+      f.targets.map((t) => t.title),
+      ['claude — notes; Δ', 'Second provider']
+    )
+  } finally {
+    f.guards.db.close()
+  }
+})
+
+test('alias writes validate the session, name, browser origin and read-only mode', async () => {
+  const f = setup()
+  const ro = setup(undefined, false)
+  const input = { provider: 'claude', id, alias: 'new name' }
+  try {
+    for (const alias of [null, 123, 'one\ntwo', 'x'.repeat(aliasMaxLength + 1)]) {
+      assert.equal((await f.request('POST', '/api/alias', { ...input, alias })).status, 400)
+    }
+    assert.equal((await f.request('POST', '/api/alias', input, false)).status, 403)
+    assert.equal(
+      (await f.request('POST', '/api/alias', { ...input, id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' }))
+        .status,
+      404
+    )
+    assert.equal((await ro.request('GET', '/api/tree')).value.canRename, false)
+    assert.equal((await ro.request('POST', '/api/alias', input)).status, 403)
+    assert.equal(f.session.alias, undefined)
+    assert.equal(ro.session.alias, undefined)
+  } finally {
+    f.guards.db.close()
+    ro.guards.db.close()
+  }
+})
 
 test('the list and Open share provider-scoped IDs and server-resolved launch arguments', async () => {
   const f = setup()

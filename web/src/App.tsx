@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { SessionList, SessionRow } from '../../shared/model.ts'
+import { RenameSession } from './RenameSession.tsx'
 import { keyOf, sessionTree } from './tree.ts'
 import './style.css'
 
@@ -101,7 +102,9 @@ function App() {
   const filtered = rows.filter((s) => {
     if ((project !== undefined && s.project !== project) || (provider !== 'all' && s.provider !== provider))
       return false
-    const corpus = [s.title, s.provider, s.project ?? 'Unresolved', s.cwd, s.id].join(' ').toLowerCase()
+    const corpus = [s.alias, s.title, s.provider, s.project ?? 'Unresolved', s.cwd, s.id]
+      .join(' ')
+      .toLowerCase()
     return terms.every((word) => corpus.includes(word))
   })
   const groups = sessionTree(data?.sessions ?? [], new Set(filtered.map(keyOf)), expanded, project)
@@ -296,7 +299,9 @@ function App() {
           </details>
         )}
         {data && !data?.canLaunch && (
-          <p className="notice">Read-only view. Terminal launching is unavailable in this dashboard.</p>
+          <p className="notice">
+            {!data.canRename && 'Read-only view. '}Terminal launching is unavailable in this dashboard.
+          </p>
         )}
         {data && !groups.size && <p className="empty">No sessions match this view.</p>}
         {[...groups].map(([p, items]) => (
@@ -347,7 +352,7 @@ function App() {
                             {part}/{parts}
                           </small>
                         )}
-                        <strong>{s.title}</strong>
+                        <strong>{s.alias ?? s.title}</strong>
                         {s.agent && (
                           <small className="source">{s.provider === 'claude' ? 'SDK' : 'Subagent'}</small>
                         )}
@@ -367,7 +372,7 @@ function App() {
                       <button
                         type="button"
                         className="open"
-                        aria-label={'Open ' + s.title + ' in terminal'}
+                        aria-label={'Open ' + (s.alias ?? s.title) + ' in terminal'}
                         disabled={!data?.canLaunch || !!busy || !!extra || s.launch?.state === 'claimed'}
                         onClick={() => void act(s, 'open')}
                       >
@@ -376,6 +381,20 @@ function App() {
                     </div>
                     {detail === key && (
                       <dl>
+                        {data?.canRename && (
+                          <>
+                            <dt>Dashboard name</dt>
+                            <dd>
+                              <RenameSession session={s} onSaved={reload} />
+                            </dd>
+                          </>
+                        )}
+                        {s.alias && (
+                          <>
+                            <dt>Provider title</dt>
+                            <dd>{s.title}</dd>
+                          </>
+                        )}
                         <dt>Session ID</dt>
                         <dd>{s.id}</dd>
                         {s.parent && (

@@ -13,6 +13,7 @@ export type Session = {
   provider: Provider
   id: string
   title: string
+  alias?: string
   cwd: string | null
   project: string | null
   directoryExists: boolean
@@ -33,5 +34,12 @@ export type Session = {
 export type DiscoveredSession = Omit<Session, 'project' | 'directoryExists'> & { originalRoot?: string }
 export type LaunchState = 'none' | 'pending' | 'claimed' | 'started' | 'uncertain' | 'ended' | 'superseded'
 export type SessionRow = Session & { launch?: { id?: string; state: LaunchState; error?: string } }
-export type SessionList = { sessions: SessionRow[]; errors: string[]; scannedAt: number; canLaunch: boolean }
+export type SessionList = {
+  sessions: SessionRow[]
+  errors: string[]
+  scannedAt: number
+  canLaunch: boolean
+  canRename: boolean
+}
+export const aliasMaxLength = 160
 export const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i

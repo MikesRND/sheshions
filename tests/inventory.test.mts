@@ -313,3 +313,42 @@ test('a session with no recorded directory remembers its own replacement even wh
     f.close()
   }
 })
+
+test('aliases survive a restart and cache rebuild while provider titles remain independent', async () => {
+  const f = fixture()
+  try {
+    const file = join(f.dir, 'sheshions.sqlite')
+    const old = new DatabaseSync(file)
+    old.exec('CREATE TABLE launches (seq INTEGER PRIMARY KEY)')
+    old.close()
+    const original = [f.sql, f.transcript].map((p) => readFileSync(p))
+    const catalog = new Catalog(f.paths, file)
+    await catalog.refresh()
+    assert.equal(catalog.find('claude', first)?.alias, undefined)
+    const pending = catalog.refresh()
+    catalog.setAlias(catalog.find('claude', first)!, 'Release notes')
+    catalog.setAlias(catalog.find('codex', first)!, 'Release checklist')
+    await pending
+    assert.equal(catalog.find('claude', first)?.alias, 'Release notes')
+    rmSync(f.paths.cache)
+    const reopened = new Catalog(f.paths, file)
+    await reopened.refresh()
+    assert.equal(reopened.find('codex', first)?.alias, 'Release checklist')
+    assert.equal(reopened.find('claude', first)?.alias, 'Release notes')
+    assert.deepEqual(
+      [f.sql, f.transcript].map((p) => readFileSync(p)),
+      original
+    )
+    writeFileSync(
+      join(f.bucket, first, 'custom-title.json'),
+      JSON.stringify({ customTitle: 'New native title' })
+    )
+    reopened.setAlias(reopened.find('claude', first)!, '')
+    await reopened.refresh()
+    assert.equal(reopened.find('claude', first)?.alias, undefined)
+    assert.equal(reopened.find('claude', first)?.title, 'New native title')
+    assert.equal(reopened.find('codex', first)?.alias, 'Release checklist')
+  } finally {
+    f.close()
+  }
+})

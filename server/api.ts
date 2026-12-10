@@ -1,15 +1,16 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Provider, Session, SessionList } from '../shared/model.ts'
-import { uuid } from '../shared/model.ts'
+import { aliasMaxLength, uuid } from '../shared/model.ts'
 import { body } from './http.ts'
 import type { Catalog } from './inventory.ts'
 import { directoryExists } from './inventory.ts'
 import type { Action, Launches, Target } from './launches.ts'
 
 type Services = {
-  catalog: Pick<Catalog, 'refresh' | 'find' | 'rememberDirectory'>
+  catalog: Pick<Catalog, 'refresh' | 'find' | 'rememberDirectory' | 'setAlias'>
   launches: Launches
   canLaunch: boolean
+  canRename: boolean
   cli: (provider: Provider) => string
   launch: (target: Target, token: string) => void
   host: string
@@ -20,7 +21,7 @@ function json(res: ServerResponse, code: number, value: unknown) {
   res.end(JSON.stringify(value))
 }
 function identity(s: Session): Target {
-  return { provider: s.provider, sessionId: s.id, cwd: s.cwd ?? '', title: s.title, cli: '' }
+  return { provider: s.provider, sessionId: s.id, cwd: s.cwd ?? '', title: s.alias ?? s.title, cli: '' }
 }
 
 export function sessionApi(services: Services) {
@@ -35,6 +36,7 @@ export function sessionApi(services: Services) {
         const list: SessionList = {
           ...snapshot,
           canLaunch: services.canLaunch,
+          canRename: services.canRename,
           sessions: snapshot.sessions.map(({ transcriptPath, ...s }) => {
             const { id, state, error } = launches.status(identity(s))
             return id ? { ...s, launch: { id, state, error } } : s
@@ -42,7 +44,8 @@ export function sessionApi(services: Services) {
         }
         return json(res, 200, list)
       }
-      if (req.method !== 'POST' || req.url !== '/api/open')
+      const rename = req.url === '/api/alias'
+      if (req.method !== 'POST' || (!rename && req.url !== '/api/open'))
         return json(res, 404, { error: 'Unknown endpoint' })
       if (req.headers.origin !== 'http://' + host || req.headers['x-sheshions'] !== '1')
         return json(res, 403, { error: 'Invalid origin or request header' })
@@ -52,11 +55,23 @@ export function sessionApi(services: Services) {
         !['claude', 'codex'].includes(input.provider) ||
         typeof input.id !== 'string' ||
         !uuid.test(input.id) ||
-        !actions.has(input.action ?? 'open')
+        (!rename && !actions.has(input.action ?? 'open'))
       )
         return json(res, 400, { error: 'Invalid session or action' })
       const session = catalog.find(input.provider, input.id)
       if (!session) return json(res, 404, { error: 'Session unavailable. Refresh the list.' })
+      if (rename) {
+        if (!services.canRename) return json(res, 403, { error: 'Renaming is disabled in read-only mode.' })
+        if (
+          typeof input.alias !== 'string' ||
+          input.alias.length > aliasMaxLength ||
+          /[\p{Cc}\p{Zl}\p{Zp}]/u.test(input.alias)
+        )
+          return json(res, 400, { error: `Use a single line of at most ${aliasMaxLength} characters.` })
+        const alias = input.alias.trim()
+        catalog.setAlias(session, alias)
+        return json(res, 200, { alias: alias || null })
+      }
       if (!services.canLaunch)
         return json(res, 409, { error: 'Terminal launching is unavailable in this dashboard.' })
       const target = identity(session)
