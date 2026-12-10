@@ -153,3 +153,111 @@ test('new sessions spawn the fresh CLI once in the selected directory and preser
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('a named Claude session passes its literal name privately as one CLI option', async () => {
+  const f = setup()
+  try {
+    const requestId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const name = '-Release café; "Q4"'
+    const target: NewTarget = {
+      ...f.target,
+      mode: 'new',
+      provider: 'claude',
+      sessionId: requestId,
+      requestId,
+      name,
+      title: name
+    }
+    const token = f.store.newSession(target)
+    const args = terminalArgs(target, token, 'Ubuntu', '/usr/bin/node', '/opt/sheshions/main.ts')
+    assert.equal(args[4], 'Release caf Q4 aaaaaaaa')
+    writeFileSync(target.cli, '#!/bin/sh\nprintf "%s\\n" "$@" > named\n', { mode: 0o700 })
+    await runShim('', token, f.transport)
+    assert.deepEqual(readFileSync(join(target.cwd, 'named'), 'utf8').trimEnd().split('\n'), [
+      '--session-id',
+      requestId,
+      '--name=' + name
+    ])
+  } finally {
+    f.close()
+  }
+})
+
+test('Codex reserves and names the exact new thread, releases its writer, and only resumes after a successful handoff', async () => {
+  const id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+  const requestId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+  const name = 'Release café; "Q4"'
+  for (const outcome of ['success', 'name rejected', 'another writer']) {
+    const f = setup()
+    try {
+      const target: NewTarget = {
+        mode: 'new',
+        provider: 'codex',
+        cwd: f.target.cwd,
+        cli: f.target.cli,
+        requestId,
+        name,
+        title: name
+      }
+      const token = f.store.newSession(target)
+      const log = join(target.cwd, 'named.log')
+      writeFileSync(
+        target.cli,
+        `#!/usr/bin/env node
+const fs = require('node:fs')
+const record = event => fs.appendFileSync('named.log', JSON.stringify(event) + '\\n')
+const args = process.argv.slice(2)
+if (args[0] === 'app-server') {
+  process.on('exit', () => record('closed'))
+  const input = fs.createReadStream(null, {fd:0})
+  require('node:readline').createInterface({input}).on('line', line => {
+    const req = JSON.parse(line)
+    if (!req.id) return
+    record(req.method)
+    if (req.method === 'thread/name/set') record(req.params)
+    const error = req.method === 'thread/name/set' && ${JSON.stringify(outcome)} === 'name rejected'
+    const result = req.method === 'thread/start' ? {thread:{id:${JSON.stringify(id)}}} : {}
+    const response = error ? {id:req.id, error:{message:'name rejected'}} : {id:req.id, result}
+    fs.writeSync(1, JSON.stringify(response) + '\\n')
+  })
+} else record(args)
+`,
+        { mode: 0o700 }
+      )
+      let bound = false
+      f.store.observe.codexPresence = () => (bound && outcome === 'another writer' ? 'running' : 'absent')
+      const launch = runShim('', token, async (socket, req) => {
+        const reply = await f.transport(socket, req)
+        if (req.event === 'bind' && !bound) {
+          assert.equal(req.sessionId, id)
+          assert.equal(reply.granted, true)
+          assert.equal(f.store.status({ ...f.target, provider: 'codex', sessionId: id }).state, 'claimed')
+          assert.deepEqual(f.store.report({ ...req, sessionId: requestId }), { granted: false })
+          bound = true
+          assert.ok(f.store.report({ ...req, event: 'claim' }).granted)
+          throw Error('lost binding acknowledgement')
+        }
+        return reply
+      })
+      if (outcome === 'success') await launch
+      else await assert.rejects(launch, outcome === 'name rejected' ? /name rejected/ : /could not be opened/)
+      const events = readFileSync(log, 'utf8')
+        .trimEnd()
+        .split('\n')
+        .map((line) => JSON.parse(line))
+      const expected: unknown[] = [
+        'initialize',
+        'thread/start',
+        'thread/name/set',
+        { threadId: id, name },
+        'closed'
+      ]
+      if (outcome === 'success') expected.push(['resume', id, '-C', target.cwd])
+      assert.deepEqual(events, expected)
+      assert.equal(f.store.newSessionStatus(requestId)?.sessionId, id)
+      assert.equal(f.reports.filter((r) => r.event === 'bind').length, 2)
+    } finally {
+      f.close()
+    }
+  }
+})

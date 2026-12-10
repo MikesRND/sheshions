@@ -157,6 +157,31 @@ test('a failed tab is reported on replay and an intentional second New can start
   }
 })
 
+test('New preserves a native name on retries and rejects reusing the request for a different name', async () => {
+  const f = setup()
+  try {
+    const name = '-Release café; Q4'
+    for (const [i, provider] of (['claude', 'codex'] as const).entries()) {
+      const input = {
+        provider,
+        directory: tmpdir(),
+        requestId: i ? 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' : id
+      }
+      const send = (value: unknown) => f.request('POST', '/api/new', { ...input, name: value })
+      for (const invalid of [null, 123, 'one\ntwo', 'x'.repeat(aliasMaxLength + 1)])
+        assert.equal((await send(invalid)).status, 400)
+      assert.equal((await send(' ' + name + ' ')).status, 202)
+      assert.equal((await send(name)).value.name, name)
+      assert.equal((await send('Another name')).status, 409)
+      assert.equal(f.newTargets[i].title, name)
+      assert.equal(f.newTargets[i].name, name)
+    }
+    assert.equal(f.tokens.length, 2)
+  } finally {
+    f.guards.db.close()
+  }
+})
+
 test('New validates origin, provider, request ID, launch availability and the existing directory', async () => {
   const f = setup()
   const ro = setup(undefined, false, false)

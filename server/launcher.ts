@@ -5,6 +5,7 @@ import { request } from 'node:http'
 import { resolve } from 'node:path'
 import type { LaunchTarget, ShimRequest } from './launches.ts'
 import { identify } from './providers/claude/live.ts'
+import { createNamedThread } from './providers/codex/create.ts'
 
 export function pathFingerprint(env = process.env) {
   return createHash('sha256')
@@ -49,7 +50,7 @@ export function terminalArgs(
     ![node, shim].every((p) => /^\/[a-zA-Z0-9/._+ -]+$/.test(p))
   )
     throw new Error('Invalid WSL launcher argument')
-  const titleId = target.sessionId ?? target.requestId
+  const titleId = target.mode === 'new' ? (target.sessionId ?? target.requestId) : target.sessionId
   if (!/^[a-fA-F0-9-]{36}$/.test(titleId)) throw new Error('Invalid launch title ID')
   const alias = target.title
     .replace(/[^a-zA-Z0-9._-]+/g, ' ')
@@ -107,7 +108,13 @@ async function send(
 
 function cliArgs(target: LaunchTarget) {
   if (target.mode === 'new') {
-    return target.provider === 'claude' ? ['--session-id', target.sessionId] : ['-C', target.cwd]
+    if (target.provider === 'claude') {
+      const args = ['--session-id', target.sessionId]
+      if (target.name) args.push('--name=' + target.name)
+      return args
+    }
+    if (!target.sessionId) return ['-C', target.cwd]
+    return ['resume', target.sessionId, '-C', target.cwd]
   }
   return target.provider === 'claude'
     ? ['--resume', target.transcriptPath ?? target.sessionId]
@@ -130,6 +137,20 @@ export async function runShim(socket: string, token: string, transport = send) {
   const env = environmentForCli(target)
   let child: ReturnType<typeof spawn>
   try {
+    if (target.mode === 'new' && target.provider === 'codex' && target.name && !target.sessionId) {
+      target.sessionId = await createNamedThread(
+        target.cli,
+        target.cwd,
+        env,
+        target.name,
+        async (sessionId) => {
+          if (!(await report('bind', { sessionId })).granted)
+            throw Error('The dashboard could not reserve this Codex thread.')
+        }
+      )
+      if (!(await report('ready')).granted)
+        throw Error('The named Codex thread could not be opened. Check the dashboard.')
+    }
     child = spawn(target.cli, cliArgs(target), { cwd: target.cwd, stdio: 'inherit', env })
   } catch (error) {
     await report('failed', { error: String(error) })

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import type { Provider } from '../../shared/model.ts'
+import { aliasMaxLength, type Provider } from '../../shared/model.ts'
 
-type LaunchRequest = { provider: Provider; directory: string; requestId: string }
+type LaunchRequest = { provider: Provider; directory: string; requestId: string; name?: string }
 
 export function NewSession({
   initialProject,
@@ -17,6 +17,7 @@ export function NewSession({
   const dialog = useRef<HTMLDialogElement>(null)
   const [provider, setProvider] = useState(initialProvider)
   const [directory, setDirectory] = useState(initialProject)
+  const [name, setName] = useState('')
   const [requestId] = useState(() => crypto.randomUUID())
   const [request, setRequest] = useState<LaunchRequest>()
   const [phase, setPhase] = useState<'editing' | 'waiting' | 'unconfirmed' | 'finished'>('editing')
@@ -84,7 +85,7 @@ export function NewSession({
           if (phase !== 'editing' && phase !== 'unconfirmed') return
           setPhase('waiting')
           setMessage('Waiting for Windows Terminal…')
-          setRequest({ provider, directory, requestId })
+          setRequest({ provider, directory, requestId, name: name.trim() || undefined })
         }}
       >
         <label>
@@ -107,6 +108,15 @@ export function NewSession({
             list="project-directories"
             placeholder="/absolute/WSL/path"
             onChange={(e) => setDirectory(e.target.value)}
+          />
+        </label>
+        <label>
+          Session name (optional)
+          <input
+            disabled={phase !== 'editing'}
+            value={name}
+            maxLength={aliasMaxLength}
+            onChange={(e) => setName(e.target.value)}
           />
         </label>
         {message && <p role="status">{message}</p>}
