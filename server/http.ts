@@ -4,6 +4,7 @@ import type { IncomingMessage, Server } from 'node:http'
 import { createConnection } from 'node:net'
 
 export async function body(req: IncomingMessage) {
+  req.setEncoding('utf8')
   let data = ''
   for await (const chunk of req) {
     data += chunk

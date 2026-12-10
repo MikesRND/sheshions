@@ -8,13 +8,15 @@ import { delimiter, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { sessionApi } from './api.ts'
 import { body, listenPrivate } from './http.ts'
-import { Catalog, scanInWorker } from './inventory.ts'
+import { Catalog } from './inventory.ts'
 import { runShim, targetForShim, terminalArgs } from './launcher.ts'
 import { Launches, observeSessions } from './launches.ts'
 
 const state = join(homedir(), '.local/state/sheshions')
 const socket = join(state, 'shim.sock')
 const data = resolve(process.env.SHESHIONS_DATA_DIR || join(homedir(), '.local/share/sheshions'))
+const fixtureStores = process.env.SHESHIONS_CLAUDE_HOME || process.env.SHESHIONS_CODEX_HOME
+const appDatabase = join(data, 'sheshions.sqlite')
 const script = fileURLToPath(import.meta.url)
 const paths = {
   claude: resolve(
@@ -44,9 +46,7 @@ async function serve() {
   const port = Number(process.env.SHESHIONS_PORT || 4381)
   const host = '127.0.0.1:' + port
   const distro = process.env.WSL_DISTRO_NAME
-  const readOnly =
-    process.argv.includes('--read-only') ||
-    !!(process.env.SHESHIONS_CLAUDE_HOME || process.env.SHESHIONS_CODEX_HOME)
+  const readOnly = process.argv.includes('--read-only') || !!fixtureStores
   let wt: string | undefined
   if (distro && !readOnly) {
     try {
@@ -56,14 +56,17 @@ async function serve() {
     }
   }
   await mkdir(data, { recursive: true, mode: 0o700 })
-  const fixtureStores = process.env.SHESHIONS_CLAUDE_HOME || process.env.SHESHIONS_CODEX_HOME
-  const catalog = new Catalog(fixtureStores ? { ...paths, cache: ':memory:' } : paths)
-  const launches = new Launches(wt ? join(data, 'sheshions.sqlite') : ':memory:', observeSessions(paths))
+  const catalog = new Catalog(
+    fixtureStores ? { ...paths, cache: ':memory:' } : paths,
+    fixtureStores ? undefined : appDatabase
+  )
+  const launches = new Launches(wt ? appDatabase : ':memory:', observeSessions(paths))
   const api = sessionApi({
     catalog,
     launches,
     host,
     canLaunch: !!wt,
+    canRename: !readOnly,
     cli: executable,
     launch(target, token) {
       if (!wt || !distro) throw Error('Windows Terminal is unavailable')
@@ -135,13 +138,17 @@ async function serve() {
     launches.db.close()
     throw e
   }
-  console.log('Sheshions is available at http://' + host + (wt ? '' : ' (read-only)'))
+  console.log('Sheshions is available at http://' + host + (readOnly ? ' (read-only)' : ''))
 }
 
 try {
   if (process.argv[2] === '--shim') await runShim(socket, process.argv[3])
   else if (process.argv.includes('--list'))
-    console.log(JSON.stringify(await scanInWorker({ ...paths, cache: ':memory:' })))
+    console.log(
+      JSON.stringify(
+        await new Catalog({ ...paths, cache: ':memory:' }, fixtureStores ? undefined : appDatabase).refresh()
+      )
+    )
   else await serve()
 } catch (e) {
   console.error(e instanceof Error ? e.message : e)

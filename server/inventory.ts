@@ -4,6 +4,7 @@ import { isAbsolute } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
 import type { Session } from '../shared/model.ts'
+import { loadAliases, storeAlias } from './aliases.ts'
 import { resolveLineage } from './forest.ts'
 import { scanClaude } from './providers/claude/scan.ts'
 import { scanCodex } from './providers/codex/db.ts'
@@ -125,12 +126,15 @@ export class Catalog {
   private last?: Inventory
   private pending?: Promise<Inventory>
   private paths: ScanPaths
-  constructor(paths: ScanPaths) {
+  private aliasFile?: string
+  constructor(paths: ScanPaths, aliasFile?: string) {
     this.paths = paths
+    this.aliasFile = aliasFile
   }
   refresh() {
     this.pending ??= scanInWorker(this.paths)
       .then((snapshot) => {
+        if (this.aliasFile) loadAliases(this.aliasFile, snapshot.sessions)
         this.last = snapshot
         return snapshot
       })
@@ -141,6 +145,11 @@ export class Catalog {
   }
   find(provider: string, id: string) {
     return this.last?.sessions.find((s) => s.provider === provider && s.id === id)
+  }
+  setAlias(session: Session, alias: string) {
+    if (!this.aliasFile) throw Error('Alias storage is unavailable.')
+    storeAlias(this.aliasFile, session, alias)
+    session.alias = alias || undefined
   }
   rememberDirectory(session: Session, directory: string) {
     const db = new DatabaseSync(this.paths.cache)
