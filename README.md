@@ -4,7 +4,7 @@ Sheshions is a local dashboard for Claude Code and Codex sessions in WSL. Find a
 
 ## Get started
 
-Use Node.js 22.18 or later and npm in WSL. To resume sessions, make sure the provider CLI (`claude` or `codex`) and Windows Terminal (`wt.exe`) are on your WSL shell’s `PATH`. Codex running detection also uses the Linux `flock` utility.
+Use Node.js 22.18 or later and npm in WSL. To resume sessions, make sure the provider CLI (`claude` or `codex`) and Windows Terminal (`wt.exe`) are on your WSL shell’s `PATH`. The session list reads the Linux kernel’s lock table to identify running Codex threads. Opening a thread also uses the `flock` utility to check for a writer the dashboard cannot see.
 
 ```sh
 git clone https://github.com/MikesRND/sheshions.git

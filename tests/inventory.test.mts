@@ -1,21 +1,13 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import {
-  chmodSync,
-  closeSync,
-  mkdirSync,
-  mkdtempSync,
-  openSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync
-} from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { zstdCompressSync } from 'node:zlib'
+import { migrateDirectories } from '../server/directories.ts'
 import { Catalog, scanInventory, scanInWorker } from '../server/inventory.ts'
 
 const first = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -168,6 +160,30 @@ test('a failed provider scan still returns sessions from the other provider', as
   }
 })
 
+test('an uninstalled provider is empty and an invalid projects directory is reported', async () => {
+  const f = fixture()
+  try {
+    const claudeOnly = await scanInventory({ ...f.paths, codex: join(f.dir, 'absent') })
+    assert.deepEqual(claudeOnly.errors, [])
+    assert.deepEqual(
+      claudeOnly.sessions.map((s) => s.provider),
+      ['claude']
+    )
+    const projects = join(f.paths.claude, 'projects')
+    rmSync(projects, { recursive: true })
+    const codexOnly = await scanInventory(f.paths)
+    assert.deepEqual(codexOnly.errors, [])
+    assert.deepEqual(
+      codexOnly.sessions.map((s) => s.provider),
+      ['codex']
+    )
+    writeFileSync(projects, '')
+    assert.match((await scanInventory(f.paths)).errors.join('\n'), /Claude: .*ENOTDIR/)
+  } finally {
+    f.close()
+  }
+})
+
 test('Codex Running follows the thread writer lock across refreshes, even with two threads in the same directory', async () => {
   const f = fixture()
   try {
@@ -186,11 +202,19 @@ test('Codex Running follows the thread writer lock across refreshes, even with t
     const otherPath = join(locks, second + '.lock')
     writeFileSync(writerPath, '', { mode: 0o444 })
     writeFileSync(otherPath, '', { mode: 0o444 })
-    const writer = openSync(writerPath, 'r')
-    const reader = openSync(otherPath, 'r')
+    const holder = (mode: string, file: string) => {
+      const child = spawn('flock', ['--no-fork', mode, file, 'sh', '-c', 'echo ready; read -r line || :'])
+      return { child, closed: once(child, 'close') }
+    }
+    const writer = holder('--exclusive', writerPath)
+    const reader = holder('--shared', otherPath)
     try {
-      execFileSync('flock', ['--exclusive', '--nonblock', '0'], { stdio: [writer, 'ignore', 'pipe'] })
-      execFileSync('flock', ['--shared', '--nonblock', '0'], { stdio: [reader, 'ignore', 'pipe'] })
+      await Promise.all(
+        [writer, reader].map(async ({ child, closed }) => {
+          const ready = await Promise.race([once(child.stdout, 'data'), closed])
+          assert.equal(String(ready[0]).trim(), 'ready')
+        })
+      )
       const open = await scanInWorker(f.paths)
       assert.deepEqual(open.errors, [])
       assert.deepEqual(
@@ -198,8 +222,12 @@ test('Codex Running follows the thread writer lock across refreshes, even with t
         [['codex', first]]
       )
     } finally {
-      closeSync(writer)
-      closeSync(reader)
+      await Promise.all(
+        [writer, reader].map(({ child, closed }) => {
+          child.stdin.end()
+          return closed
+        })
+      )
     }
     const closed = await scanInWorker(f.paths)
     assert.deepEqual(closed.errors, [])
@@ -267,17 +295,25 @@ test('an old Claude cache entry is reparsed, and Codex finds a compressed fork b
   }
 })
 
-test('missing directories group by recorded path and remembered replacements survive a new catalog', async () => {
+test('remembering a replacement is independent of cache locks and survives a cache rebuild', async () => {
   const f = fixture()
   try {
     rmSync(f.cwd, { recursive: true })
-    const catalog = new Catalog(f.paths)
+    const state = join(f.dir, 'sheshions.sqlite')
+    const catalog = new Catalog({ ...f.paths, state })
     const missing = await catalog.refresh()
     assert.ok(missing.sessions.every((s) => s.project === f.cwd && !s.projectExists))
     const replacement = join(f.dir, 'replacement ; with spaces')
     mkdirSync(replacement)
-    catalog.rememberDirectory(missing.sessions[0], replacement)
-    const restored = await new Catalog(f.paths).refresh()
+    const cache = new DatabaseSync(f.paths.cache)
+    try {
+      cache.exec('BEGIN EXCLUSIVE')
+      catalog.rememberDirectory(missing.sessions[0], replacement)
+    } finally {
+      cache.close()
+    }
+    rmSync(f.paths.cache)
+    const restored = await new Catalog({ ...f.paths, state }).refresh()
     assert.ok(
       restored.sessions.every(
         (s) =>
@@ -302,13 +338,39 @@ test('a session with no recorded directory remembers its own replacement even wh
     const db = new DatabaseSync(f.sql)
     db.prepare('UPDATE threads SET cwd=NULL WHERE id=?').run(first)
     db.close()
-    const catalog = new Catalog(f.paths)
+    const state = join(f.dir, 'sheshions.sqlite')
+    const catalog = new Catalog({ ...f.paths, state })
     const before = await catalog.refresh()
     assert.ok(before.sessions.every((s) => s.cwd === null))
     catalog.rememberDirectory(before.sessions.find((s) => s.provider === 'claude')!, f.cwd)
-    const after = await new Catalog(f.paths).refresh()
+    const after = await new Catalog({ ...f.paths, state }).refresh()
     assert.equal(after.sessions.find((s) => s.provider === 'claude')?.replacementDirectory, f.cwd)
     assert.equal(after.sessions.find((s) => s.provider === 'codex')?.replacementDirectory, undefined)
+  } finally {
+    f.close()
+  }
+})
+
+test('existing directory choices migrate once per key and never overwrite a newer choice', async () => {
+  const f = fixture()
+  try {
+    rmSync(f.cwd, { recursive: true })
+    const cache = new DatabaseSync(f.paths.cache)
+    cache.exec('CREATE TABLE directory_assignments(key TEXT PRIMARY KEY, directory TEXT NOT NULL)')
+    cache.prepare('INSERT INTO directory_assignments VALUES (?, ?)').run('directory:' + f.cwd, f.dir)
+    cache.close()
+    const state = join(f.dir, 'sheshions.sqlite')
+    const readOnly = await scanInventory({ ...f.paths, state, cache: ':memory:', legacyCache: f.paths.cache })
+    assert.equal(readOnly.sessions[0].replacementDirectory, f.dir)
+    assert.equal(statSync(state, { throwIfNoEntry: false }), undefined)
+    migrateDirectories(f.paths.cache, state)
+    const catalog = new Catalog({ ...f.paths, state })
+    const before = await catalog.refresh()
+    assert.equal(before.sessions[0].replacementDirectory, f.dir)
+    catalog.rememberDirectory(before.sessions[0], f.paths.codex)
+    migrateDirectories(f.paths.cache, state)
+    rmSync(f.paths.cache)
+    assert.equal((await catalog.refresh()).sessions[0].replacementDirectory, f.paths.codex)
   } finally {
     f.close()
   }
@@ -322,7 +384,7 @@ test('aliases survive a restart and cache rebuild while provider titles remain i
     old.exec('CREATE TABLE launches (seq INTEGER PRIMARY KEY)')
     old.close()
     const original = [f.sql, f.transcript].map((p) => readFileSync(p))
-    const catalog = new Catalog(f.paths, file)
+    const catalog = new Catalog({ ...f.paths, state: file })
     await catalog.refresh()
     assert.equal(catalog.find('claude', first)?.alias, undefined)
     const pending = catalog.refresh()
@@ -331,7 +393,7 @@ test('aliases survive a restart and cache rebuild while provider titles remain i
     await pending
     assert.equal(catalog.find('claude', first)?.alias, 'Release notes')
     rmSync(f.paths.cache)
-    const reopened = new Catalog(f.paths, file)
+    const reopened = new Catalog({ ...f.paths, state: file })
     await reopened.refresh()
     assert.equal(reopened.find('codex', first)?.alias, 'Release checklist')
     assert.equal(reopened.find('claude', first)?.alias, 'Release notes')

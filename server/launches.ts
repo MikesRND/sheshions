@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { type Presence, uuid } from '../shared/model.ts'
 import type { ProcessId, SessionPresence } from './providers/claude/live.ts'
 import { bootId, isAlive, registeredSession, registrations } from './providers/claude/live.ts'
-import { writerHoldsLock } from './providers/codex/live.ts'
+import { visibleWriter, writerHoldsLock } from './providers/codex/live.ts'
 
 type Destination = {
   provider: 'claude' | 'codex'
@@ -53,7 +53,7 @@ export type Observation = {
   alive: (id: ProcessId) => boolean
   registered: (id: ProcessId) => string | undefined
   presence: (sessionId: string) => SessionPresence | Presence
-  codexPresence: (sessionId: string) => SessionPresence
+  codexPresence: (sessionId: string, purpose: 'status' | 'launch') => SessionPresence
   boot: string
 }
 
@@ -63,10 +63,11 @@ export function observeSessions({ claude, codex }: { claude: string; codex?: str
     registered: (id) => registeredSession(claude, id),
     presence: (id) => registrations(claude, id).get(id) ?? 'absent',
     boot: bootId,
-    codexPresence: (id) => {
+    codexPresence: (id, purpose) => {
       if (!codex) return 'unknown'
       try {
-        return writerHoldsLock(codex, id) ? 'running' : 'absent'
+        const held = purpose === 'launch' ? writerHoldsLock(codex, id) : visibleWriter(codex, id)
+        return held ? 'running' : 'absent'
       } catch {
         return 'unknown'
       }
@@ -107,7 +108,7 @@ export class Launches {
       if (a.target.provider === 'codex') {
         if (!this.observe.alive(a.owner)) a.state = 'ended'
         else if (a.target.sessionId) {
-          const presence = this.observe.codexPresence(a.target.sessionId)
+          const presence = this.observe.codexPresence(a.target.sessionId, 'status')
           if (presence === 'running' && !a.registered) a.registered = true
           else if (presence === 'absent' && a.registered) a.state = 'ended'
           else return a
@@ -228,7 +229,7 @@ export class Launches {
   private blockReason(target: LaunchTarget) {
     if (target.provider === 'codex') {
       if (!target.sessionId) return
-      const presence = this.observe.codexPresence(target.sessionId)
+      const presence = this.observe.codexPresence(target.sessionId, 'launch')
       if (presence === 'running') return 'Codex is already open'
       if (presence === 'unknown') return 'Open is blocked because the Codex writer lock could not be checked.'
       return

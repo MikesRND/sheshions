@@ -29,7 +29,8 @@ function savedFilters() {
 }
 function stateLabel(s: SessionRow) {
   if (s.launch?.state === 'uncertain') return 'Check reservation'
-  if (s.presence?.state === 'unknown') return 'Check registration'
+  if (s.presence?.state === 'unknown')
+    return s.provider === 'codex' ? 'Check writer lock' : 'Check registration'
   if (s.presence?.state === 'running') return 'Running'
   if (s.launch?.state === 'started') return s.provider === 'codex' ? 'Tab launched' : 'Starting'
   if (s.launch?.state === 'pending' || s.launch?.state === 'claimed') return 'Starting'

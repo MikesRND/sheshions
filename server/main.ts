@@ -7,6 +7,7 @@ import { homedir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { sessionApi } from './api.ts'
+import { migrateDirectories } from './directories.ts'
 import { body, listenPrivate } from './http.ts'
 import { Catalog } from './inventory.ts'
 import { runShim, targetForShim, terminalArgs } from './launcher.ts'
@@ -23,7 +24,8 @@ const paths = {
     process.env.SHESHIONS_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')
   ),
   codex: resolve(process.env.SHESHIONS_CODEX_HOME || process.env.CODEX_HOME || join(homedir(), '.codex')),
-  cache: join(data, 'metadata.sqlite')
+  cache: join(data, 'metadata.sqlite'),
+  state: fixtureStores ? undefined : appDatabase
 }
 
 function executable(name: string) {
@@ -56,10 +58,12 @@ async function serve() {
     }
   }
   await mkdir(data, { recursive: true, mode: 0o700 })
-  const catalog = new Catalog(
-    fixtureStores ? { ...paths, cache: ':memory:' } : paths,
-    fixtureStores ? undefined : appDatabase
-  )
+  if (!readOnly) migrateDirectories(paths.cache, appDatabase)
+  const catalog = new Catalog({
+    ...paths,
+    cache: fixtureStores ? ':memory:' : paths.cache,
+    legacyCache: readOnly && !fixtureStores ? paths.cache : undefined
+  })
   const launches = new Launches(wt ? appDatabase : ':memory:', observeSessions(paths))
   const api = sessionApi({
     catalog,
@@ -146,7 +150,11 @@ try {
   else if (process.argv.includes('--list'))
     console.log(
       JSON.stringify(
-        await new Catalog({ ...paths, cache: ':memory:' }, fixtureStores ? undefined : appDatabase).refresh()
+        await new Catalog({
+          ...paths,
+          cache: ':memory:',
+          legacyCache: fixtureStores ? undefined : paths.cache
+        }).refresh()
       )
     )
   else await serve()

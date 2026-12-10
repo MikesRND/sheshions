@@ -83,7 +83,13 @@ export async function scanClaude(
   errors: string[]
 ): Promise<DiscoveredSession[]> {
   const projects = join(home, 'projects')
-  const folders = await readdir(projects, { withFileTypes: true })
+  let folders: Dirent[]
+  try {
+    folders = await readdir(projects, { withFileTypes: true })
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw e
+  }
   const history = new Map<string, { cwd?: string; prompt?: string }>()
   try {
     for await (const row of records(join(home, 'history.jsonl'))) {
