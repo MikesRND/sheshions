@@ -126,7 +126,11 @@ export function ProjectSidebar({ projects, missing, selected, onSelect, total }:
   function renderBranch(node: ProjectBranch) {
     const hasChildren = node.children.length > 0
     const open = !collapsed.has(node.path)
-    const arrow = <span aria-hidden="true">{open ? '▾' : '▸'}</span>
+    const arrow = (
+      <span className="path-arrow" aria-hidden="true">
+        {open ? '▾' : '▸'}
+      </span>
+    )
     return (
       <li key={node.path}>
         <div className="path-row">
@@ -168,8 +172,14 @@ export function ProjectSidebar({ projects, missing, selected, onSelect, total }:
           <b>{total}</b>
         </button>
         <h2>Projects</h2>
-        <ul className="project-paths">{projectTree(projects).map(renderBranch)}</ul>
-        {projects.has(null) && projectButton(null, 'Unresolved', projects.get(null)!)}
+        <ul className="project-paths">
+          {projectTree(projects).map(renderBranch)}
+          {projects.has(null) && (
+            <li>
+              <div className="path-row">{projectButton(null, 'Unresolved', projects.get(null)!)}</div>
+            </li>
+          )}
+        </ul>
       </nav>
     </ResizableSidebar>
   )

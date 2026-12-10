@@ -124,23 +124,34 @@ button {
   padding: 0;
 }
 .project-paths ul {
-  margin-left: 11px;
-  padding-left: 4px;
-  border-left: 1px solid #ced8cf;
+  padding-inline-start: 20px;
 }
-.path-row {
-  display: flex;
+.path-row,
+.path-row .path-group {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
   align-items: center;
 }
 .path-row .navrow {
+  grid-area: 1 / 2;
+  padding-inline-start: 0;
   min-width: 0;
+}
+.path-row .path-group {
+  grid-column: 1 / -1;
+  gap: 0;
+}
+.path-group .path-arrow {
+  text-align: center;
 }
 .path-group,
 .disclosure {
   color: #526355;
 }
 .disclosure {
-  padding: 5px;
+  grid-area: 1 / 1;
+  padding: 6px 0;
+  text-align: center;
   border: 0;
   background: transparent;
 }
