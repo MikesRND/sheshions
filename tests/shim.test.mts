@@ -183,20 +183,62 @@ test('a named Claude session passes its literal name privately as one CLI option
   }
 })
 
+test('Claude forks the indexed transcript into the reserved child ID in the selected checkout', async () => {
+  const f = setup(true)
+  try {
+    const child = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const parent = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const target: NewTarget = {
+      ...f.target,
+      mode: 'new',
+      provider: 'claude',
+      requestId: child,
+      sessionId: child,
+      fork: { parentId: parent, transcriptPath: f.target.transcriptPath },
+      name: 'Fork ; 1'
+    }
+    writeFileSync(target.cli, '#!/bin/sh\npwd > fork\nprintf "%s\\n" "$@" >> fork\n', { mode: 0o700 })
+    const token = f.store.newSession(target)
+    await runShim('', token, f.transport)
+    await assert.rejects(runShim('', token, f.transport), /refused/)
+    assert.deepEqual(readFileSync(join(target.cwd, 'fork'), 'utf8').trimEnd().split('\n'), [
+      target.cwd,
+      '--session-id',
+      child,
+      '--resume',
+      f.target.transcriptPath,
+      '--fork-session',
+      '--name=Fork ; 1'
+    ])
+  } finally {
+    f.close()
+  }
+})
+
 test('Codex reserves and names the exact new thread, releases its writer, and only resumes after a successful handoff', async () => {
   const id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
   const requestId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
   const name = 'Release café; "Q4"'
-  for (const outcome of ['success', 'name rejected', 'another writer']) {
+  const parent = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+  for (const outcome of [
+    'success',
+    'name rejected',
+    'another writer',
+    'named fork',
+    'unnamed fork',
+    'parent returned'
+  ]) {
     const f = setup()
     try {
+      const fork = ['named fork', 'unnamed fork', 'parent returned'].includes(outcome)
       const target: NewTarget = {
         mode: 'new',
         provider: 'codex',
         cwd: f.target.cwd,
         cli: f.target.cli,
         requestId,
-        name,
+        name: outcome === 'unnamed fork' ? undefined : name,
+        fork: fork ? { parentId: parent } : undefined,
         title: name
       }
       const token = f.store.newSession(target)
@@ -214,9 +256,10 @@ if (args[0] === 'app-server') {
     const req = JSON.parse(line)
     if (!req.id) return
     record(req.method)
+    if (req.method === 'thread/fork') record(req.params)
     if (req.method === 'thread/name/set') record(req.params)
     const error = req.method === 'thread/name/set' && ${JSON.stringify(outcome)} === 'name rejected'
-    const result = req.method === 'thread/start' ? {thread:{id:${JSON.stringify(id)}}} : {}
+    const result = ['thread/start','thread/fork'].includes(req.method) ? {thread:{id:${JSON.stringify(outcome === 'parent returned' ? parent : id)}}} : {}
     const response = error ? {id:req.id, error:{message:'name rejected'}} : {id:req.id, result}
     fs.writeSync(1, JSON.stringify(response) + '\\n')
   })
@@ -239,23 +282,34 @@ if (args[0] === 'app-server') {
         }
         return reply
       })
-      if (outcome === 'success') await launch
-      else await assert.rejects(launch, outcome === 'name rejected' ? /name rejected/ : /could not be opened/)
+      const success = ['success', 'named fork', 'unnamed fork'].includes(outcome)
+      if (success) await launch
+      else
+        await assert.rejects(
+          launch,
+          outcome === 'parent returned'
+            ? /invalid child/
+            : outcome === 'name rejected'
+              ? /name rejected/
+              : /could not be opened/
+        )
       const events = readFileSync(log, 'utf8')
         .trimEnd()
         .split('\n')
         .map((line) => JSON.parse(line))
-      const expected: unknown[] = [
-        'initialize',
-        'thread/start',
-        'thread/name/set',
-        { threadId: id, name },
-        'closed'
-      ]
-      if (outcome === 'success') expected.push(['resume', id, '-C', target.cwd])
+      const expected: unknown[] = ['initialize', fork ? 'thread/fork' : 'thread/start']
+      if (fork) expected.push({ threadId: parent, cwd: target.cwd, ephemeral: false })
+      if (target.name && outcome !== 'parent returned')
+        expected.push('thread/name/set', { threadId: id, name })
+      expected.push('closed')
+      if (success) expected.push(['resume', id, '-C', target.cwd])
       assert.deepEqual(events, expected)
-      assert.equal(f.store.newSessionStatus(requestId)?.sessionId, id)
-      assert.equal(f.reports.filter((r) => r.event === 'bind').length, 2)
+      assert.equal(
+        f.store.newSessionStatus(requestId)?.sessionId,
+        outcome === 'parent returned' ? undefined : id
+      )
+      assert.equal(f.reports.filter((r) => r.event === 'bind').length, outcome === 'parent returned' ? 0 : 2)
+      await assert.rejects(runShim('', token, f.transport), /refused/)
     } finally {
       f.close()
     }

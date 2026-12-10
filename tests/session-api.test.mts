@@ -182,6 +182,53 @@ test('New preserves a native name on retries and rejects reusing the request for
   }
 })
 
+test('Fork targets a selected parent, coalesces repeated requests and only reserves the child', async () => {
+  const f = setup()
+  const ro = setup(undefined, false, false)
+  const requestId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+  const input = { provider: 'claude', parentId: id, directory: tmpdir(), requestId }
+  const post = (body: unknown) => f.request('POST', '/api/fork', body)
+  try {
+    f.session.transcriptPath = '/private/parent.jsonl'
+    for (const [changes, status] of [
+      [{ parentId: id + '/' }, 400],
+      [{ parentId: requestId }, 404],
+      [{ directory: 'relative' }, 400],
+      [{ name: 'a\nb' }, 400]
+    ] as const)
+      assert.equal((await post({ ...input, ...changes })).status, status)
+    assert.equal((await ro.request('POST', '/api/fork', input)).status, 409)
+    assert.equal((await f.request('POST', '/api/fork', input, false)).status, 403)
+    assert.equal(f.tokens.length, 0)
+    f.guards.observe.presence = (sid) => (sid === id ? 'running' : 'absent')
+    const [created, replay] = await Promise.all([post({ ...input, transcriptPath: '/wrong' }), post(input)])
+    assert.equal(created.status, 202)
+    assert.deepEqual(created.value, replay.value)
+    assert.equal(f.tokens.length, 1)
+    assert.notEqual(created.value.sessionId, id)
+    assert.deepEqual(f.newTargets[0].fork, { parentId: id, transcriptPath: '/private/parent.jsonl' })
+    assert.ok(!JSON.stringify(created.value).includes('/private'))
+    assert.equal((await f.request('POST', '/api/new', input)).status, 409)
+    assert.equal((await post({ ...input, parentId: requestId })).status, 409)
+    assert.equal((await f.request('POST', '/api/open', { provider: 'claude', id })).status, 409)
+    const claim = {
+      token: f.tokens[0],
+      owner: { pid: 1, boot: 'fixture', start: '1' },
+      claim: 'owner',
+      event: 'claim' as const
+    }
+    assert.ok(f.guards.report(claim).granted)
+    assert.equal(f.guards.report({ ...claim, claim: 'other' }).granted, false)
+    assert.equal(
+      f.guards.status({ ...f.newTargets[0], mode: 'resume', sessionId: created.value.sessionId }).state,
+      'claimed'
+    )
+  } finally {
+    ro.guards.db.close()
+    f.guards.db.close()
+  }
+})
+
 test('New validates origin, provider, request ID, launch availability and the existing directory', async () => {
   const f = setup()
   const ro = setup(undefined, false, false)

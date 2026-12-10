@@ -42,7 +42,7 @@ function App() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [project, setProject] = useState<string | null | undefined>(undefined)
-  const [creating, setCreating] = useState(false)
+  const [creating, setCreating] = useState<{ parent?: SessionRow }>()
   const [filters, setFilters] = useState(savedFilters)
   const { sdk, subagents, archived, provider } = filters
   useEffect(() => {
@@ -229,7 +229,7 @@ function App() {
             </p>
           </div>
           <div className="actions">
-            <button type="button" disabled={!data?.canLaunch} onClick={() => setCreating(true)}>
+            <button type="button" disabled={!data?.canLaunch} onClick={() => setCreating({})}>
               New session
             </button>
             <button type="button" className="refresh" disabled={loading} onClick={() => void reload()}>
@@ -239,9 +239,19 @@ function App() {
         </header>
         {creating && (
           <NewSession
-            initialProject={project && !missingProjects.has(project) ? project : ''}
-            initialProvider={provider === 'codex' ? 'codex' : 'claude'}
-            onClose={() => setCreating(false)}
+            initialProject={
+              creating.parent
+                ? (creating.parent.directoryExists && creating.parent.cwd) ||
+                  creating.parent.replacementDirectory ||
+                  (creating.parent.projectExists && creating.parent.project) ||
+                  ''
+                : project && !missingProjects.has(project)
+                  ? project
+                  : ''
+            }
+            initialProvider={creating.parent?.provider ?? (provider === 'codex' ? 'codex' : 'claude')}
+            parent={creating.parent}
+            onClose={() => setCreating(undefined)}
             refresh={reload}
           />
         )}
@@ -397,6 +407,16 @@ function App() {
                     </div>
                     {detail === key && (
                       <dl>
+                        {data?.canLaunch && (
+                          <>
+                            <dt>Branch</dt>
+                            <dd>
+                              <button type="button" onClick={() => setCreating({ parent: s })}>
+                                Fork session…
+                              </button>
+                            </dd>
+                          </>
+                        )}
                         {data?.canRename && (
                           <>
                             <dt>Dashboard name</dt>

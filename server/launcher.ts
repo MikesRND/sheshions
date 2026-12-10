@@ -5,7 +5,7 @@ import { request } from 'node:http'
 import { resolve } from 'node:path'
 import type { LaunchTarget, ShimRequest } from './launches.ts'
 import { identify } from './providers/claude/live.ts'
-import { createNamedThread } from './providers/codex/create.ts'
+import { prepareThread } from './providers/codex/create.ts'
 
 export function pathFingerprint(env = process.env) {
   return createHash('sha256')
@@ -110,10 +110,15 @@ function cliArgs(target: LaunchTarget) {
   if (target.mode === 'new') {
     if (target.provider === 'claude') {
       const args = ['--session-id', target.sessionId]
+      if (target.fork)
+        args.push('--resume', target.fork.transcriptPath ?? target.fork.parentId, '--fork-session')
       if (target.name) args.push('--name=' + target.name)
       return args
     }
-    if (!target.sessionId) return ['-C', target.cwd]
+    if (!target.sessionId) {
+      if (target.fork) throw Error('Codex did not reserve a child thread.')
+      return ['-C', target.cwd]
+    }
     return ['resume', target.sessionId, '-C', target.cwd]
   }
   return target.provider === 'claude'
@@ -137,19 +142,24 @@ export async function runShim(socket: string, token: string, transport = send) {
   const env = environmentForCli(target)
   let child: ReturnType<typeof spawn>
   try {
-    if (target.mode === 'new' && target.provider === 'codex' && target.name && !target.sessionId) {
-      target.sessionId = await createNamedThread(
+    if (
+      target.mode === 'new' &&
+      target.provider === 'codex' &&
+      (target.name || target.fork) &&
+      !target.sessionId
+    ) {
+      target.sessionId = await prepareThread(
         target.cli,
         target.cwd,
         env,
-        target.name,
+        { name: target.name, parentId: target.fork?.parentId },
         async (sessionId) => {
           if (!(await report('bind', { sessionId })).granted)
             throw Error('The dashboard could not reserve this Codex thread.')
         }
       )
       if (!(await report('ready')).granted)
-        throw Error('The named Codex thread could not be opened. Check the dashboard.')
+        throw Error('The Codex thread could not be opened. Check the dashboard.')
     }
     child = spawn(target.cli, cliArgs(target), { cwd: target.cwd, stdio: 'inherit', env })
   } catch (error) {
@@ -157,9 +167,9 @@ export async function runShim(socket: string, token: string, transport = send) {
     throw error
   }
   // Install both handlers before yielding. A CLI may fail or exit immediately.
-  const finished = new Promise<{ code: number; error?: Error }>((done) => {
+  const finished = new Promise<{ code: number; error?: Error; signal?: NodeJS.Signals | null }>((done) => {
     child.once('error', (error) => done({ code: 1, error }))
-    child.once('exit', (code) => done({ code: code ?? 1 }))
+    child.once('exit', (code, signal) => done({ code: code ?? 1, signal }))
   })
   const identity = child.pid ? identify(child.pid) : null
   const evidence: Partial<ShimRequest> = {}
@@ -174,9 +184,14 @@ export async function runShim(socket: string, token: string, transport = send) {
     await report('started', evidence).catch((e) => console.error('Start report:', e.message))
   }
   const result = await finished
-  await report(result.error ? 'failed' : 'exit', { ...evidence, error: result.error?.message }).catch((e) =>
-    console.error('Exit report:', e.message)
-  )
+  const forkExit =
+    target.mode === 'new' && target.fork && !result.signal && result.code !== 0
+      ? 'The fork CLI exited with status ' + result.code + '.'
+      : undefined
+  await report(result.error ? 'failed' : 'exit', {
+    ...evidence,
+    error: result.error?.message ?? forkExit
+  }).catch((e) => console.error('Exit report:', e.message))
   if (result.error) throw result.error
   process.exitCode = result.code
 }

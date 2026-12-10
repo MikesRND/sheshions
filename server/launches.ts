@@ -16,10 +16,12 @@ export type Target = Destination & {
   sessionId: string
   transcriptPath?: string
 }
-export type NewTarget = Destination & { mode: 'new'; requestId: string; name?: string } & (
-    | { provider: 'claude'; sessionId: string }
-    | { provider: 'codex'; sessionId?: string }
-  )
+export type NewTarget = Destination & {
+  mode: 'new'
+  requestId: string
+  name?: string
+  fork?: { parentId: string; transcriptPath?: string }
+} & ({ provider: 'claude'; sessionId: string } | { provider: 'codex'; sessionId?: string })
 export type LaunchTarget = Target | NewTarget
 export type Action = 'open' | 'retry' | 'release'
 type State = 'pending' | 'claimed' | 'started' | 'uncertain' | 'ended' | 'superseded'
@@ -210,6 +212,7 @@ export class Launches {
       directory: a.target.cwd,
       provider: a.target.provider,
       name: a.target.mode === 'new' ? a.target.name : undefined,
+      parentId: a.target.mode === 'new' ? a.target.fork?.parentId : undefined,
       sessionId: a.target.sessionId
     }
   }
@@ -290,26 +293,28 @@ export class Launches {
         a.state !== 'claimed' ||
         target.mode !== 'new' ||
         target.provider !== 'codex' ||
-        !target.name ||
+        (!target.name && !target.fork) ||
         typeof req.sessionId !== 'string' ||
-        !uuid.test(req.sessionId)
+        !uuid.test(req.sessionId) ||
+        req.sessionId === target.fork?.parentId
       )
         return { granted: false }
       if (target.sessionId) return { granted: target.sessionId === req.sessionId }
       target.sessionId = req.sessionId
-      // Publish the reservation before Codex names the thread and makes it visible to scanners.
+      // Keep the exact child reserved across the handoff to the interactive CLI.
       this.db
         .prepare('UPDATE launches SET session_id=?, record=? WHERE token=?')
         .run(req.sessionId, JSON.stringify(a), a.token)
       return { granted: true }
     }
-    const namedCodex = a.target.mode === 'new' && a.target.provider === 'codex' && !!a.target.name
-    if (req.event === 'ready' && (!namedCodex || !a.target.sessionId || a.state !== 'claimed'))
+    const preparedCodex =
+      a.target.mode === 'new' && a.target.provider === 'codex' && !!(a.target.name || a.target.fork)
+    if (req.event === 'ready' && (!preparedCodex || !a.target.sessionId || a.state !== 'claimed'))
       return { granted: false }
     if (req.event === 'claim' || req.event === 'ready') {
       if (a.state === 'claimed') {
         // The preparer's own writer lock is expected until it reports ready.
-        const reason = namedCodex && req.event === 'claim' ? undefined : this.blockReason(a.target)
+        const reason = preparedCodex && req.event === 'claim' ? undefined : this.blockReason(a.target)
         if (reason) {
           a.state = 'ended'
           a.error = reason

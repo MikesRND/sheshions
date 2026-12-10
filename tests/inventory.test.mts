@@ -9,6 +9,7 @@ import test from 'node:test'
 import { zstdCompressSync } from 'node:zlib'
 import { migrateDirectories } from '../server/directories.ts'
 import { Catalog, scanInventory, scanInWorker } from '../server/inventory.ts'
+import { Launches, observeSessions } from '../server/launches.ts'
 
 const first = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const second = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
@@ -411,6 +412,39 @@ test('aliases survive a restart and cache rebuild while provider titles remain i
     assert.equal(reopened.find('claude', first)?.title, 'New native title')
     assert.equal(reopened.find('codex', first)?.alias, 'Release checklist')
   } finally {
+    f.close()
+  }
+})
+
+test('a scanned dashboard fork keeps its immediate parent after a restart and cache rebuild', async () => {
+  const f = fixture()
+  const state = join(f.dir, 'sheshions.sqlite')
+  const store = new Launches(state, observeSessions(f.paths))
+  try {
+    const parentId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+    store.newSession({
+      mode: 'new',
+      provider: 'claude',
+      sessionId: first,
+      requestId: second,
+      fork: { parentId },
+      cwd: f.cwd,
+      title: 'Fork',
+      cli: 'claude'
+    })
+    const paths = { ...f.paths, state }
+    await scanInventory(paths)
+    rmSync(f.paths.cache)
+    const { sessions, errors } = await new Catalog(paths).refresh()
+    assert.deepEqual(errors, [])
+    const claude = sessions.find((s) => s.provider === 'claude')!
+    assert.equal(claude.parent?.source, 'Dashboard fork')
+    assert.equal(claude.parent?.parent, parentId)
+    assert.ok(claude.evidence?.some((e) => e.parent === second))
+    assert.equal(sessions.find((s) => s.provider === 'codex')?.parent, undefined)
+    assert.equal(sessions.length, 2)
+  } finally {
+    store.db.close()
     f.close()
   }
 })

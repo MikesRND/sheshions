@@ -6,7 +6,7 @@ import { isMainThread, parentPort, Worker, workerData } from 'node:worker_thread
 import type { Session } from '../shared/model.ts'
 import { loadAliases, storeAlias } from './aliases.ts'
 import { loadDirectories, storeDirectory } from './directories.ts'
-import { resolveLineage } from './forest.ts'
+import { loadForkParents, resolveLineage } from './forest.ts'
 import { scanClaude } from './providers/claude/scan.ts'
 import { scanCodex } from './providers/codex/db.ts'
 
@@ -97,6 +97,7 @@ export async function scanInventory(paths: ScanPaths): Promise<Inventory> {
         })
       }
     }
+    loadForkParents(paths.state, sessions)
     resolveLineage(sessions)
     sessions.sort(
       (a, b) => b.updatedAt - a.updatedAt || a.provider.localeCompare(b.provider) || a.id.localeCompare(b.id)

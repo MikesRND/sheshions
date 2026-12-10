@@ -24,6 +24,7 @@ Enter an optional **Session name** to set the conversation’s title in Claude o
 - Choose a project in the sidebar, or press `/` to search by title, path, or session ID. The list refreshes when you return to the browser. Select **Refresh** to scan immediately.
 - Use **Filters** to include archived sessions and Codex subagents or hide Claude SDK sessions. The browser remembers your choices.
 - Forks appear under their parents. Select a title to inspect its session ID, directory, and parent evidence. A continuation opens at its latest part. Expand **parts** to resume an earlier one.
+- To branch a conversation, select its title and choose **Fork session…**. Confirm the directory and optionally name the child. The fork opens in its own tab and appears under the selected session once the provider records it. You can keep working in the parent while the child is open.
 - To give a session a local name, select its title, choose **Rename**, and save. This works while the session is running. Search finds both names. The next tab uses a shortened, sanitized version of the dashboard name and a session ID suffix. Clear the name and save to use the provider title again.
 - Select **Open** to resume in Windows Terminal. **Running** means Sheshions detected an active Claude registration or Codex writer lock. If the session is already running, continue in its existing terminal.
 - If a working directory has moved, choose a project or enter an existing absolute WSL path. Select **Open here** to confirm that checkout. You can save the replacement for future opens.
