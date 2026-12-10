@@ -5,21 +5,29 @@ import type { ProcessId, SessionPresence } from './providers/claude/live.ts'
 import { bootId, isAlive, registeredSession, registrations } from './providers/claude/live.ts'
 import { writerHoldsLock } from './providers/codex/live.ts'
 
-export type Target = {
+type Destination = {
   provider: 'claude' | 'codex'
-  sessionId: string
   cwd: string
   cli: string
   title: string
+}
+export type Target = Destination & {
+  mode?: 'resume'
+  sessionId: string
   transcriptPath?: string
 }
+export type NewTarget = Destination & { mode: 'new'; requestId: string } & (
+    | { provider: 'claude'; sessionId: string }
+    | { provider: 'codex'; sessionId?: never }
+  )
+export type LaunchTarget = Target | NewTarget
 export type Action = 'open' | 'retry' | 'release'
 type State = 'pending' | 'claimed' | 'started' | 'uncertain' | 'ended' | 'superseded'
 const activeAttemptFilter = "json_extract(record, '$.state') IN ('claimed', 'started')"
 type Attempt = {
   id: string
   token: string
-  target: Target
+  target: LaunchTarget
   state: State
   boot?: string
   owner?: ProcessId
@@ -75,6 +83,8 @@ export class Launches {
       seq INTEGER PRIMARY KEY, provider TEXT NOT NULL, session_id TEXT NOT NULL,
       token TEXT NOT NULL UNIQUE, record TEXT NOT NULL
     ); CREATE INDEX IF NOT EXISTS launches_session ON launches(provider, session_id, seq);
+    CREATE UNIQUE INDEX IF NOT EXISTS launches_new_request ON launches(json_extract(record, '$.target.requestId'))
+      WHERE json_extract(record, '$.target.requestId') IS NOT NULL;
     CREATE INDEX IF NOT EXISTS launches_active ON launches(seq) WHERE ${activeAttemptFilter}`)
   }
 
@@ -95,12 +105,12 @@ export class Launches {
     } else if (a.state === 'started' && a.child && a.owner) {
       if (a.target.provider === 'codex') {
         if (!this.observe.alive(a.owner)) a.state = 'ended'
-        else {
+        else if (a.target.sessionId) {
           const presence = this.observe.codexPresence(a.target.sessionId)
           if (presence === 'running' && !a.registered) a.registered = true
           else if (presence === 'absent' && a.registered) a.state = 'ended'
           else return a
-        }
+        } else return a // A fresh Codex thread gets its ID from Codex.
       } else if (this.observe.alive(a.child)) {
         const session = this.observe.registered(a.child)
         if (session === a.target.sessionId && !a.registered) a.registered = true
@@ -181,6 +191,26 @@ export class Launches {
       a.state = 'superseded'
       this.save(a)
     }
+    return { token: this.insert(target, target.sessionId) }
+  }
+  newSession(target: NewTarget) {
+    return this.insert(target, target.sessionId ?? 'new:' + target.requestId)
+  }
+  newSessionStatus(requestId: string) {
+    const row = this.db
+      .prepare("SELECT record FROM launches WHERE json_extract(record, '$.target.requestId')=?")
+      .get(requestId)
+    if (!row) return
+    const a = this.reconcile(JSON.parse(String(row.record)))
+    return {
+      state: a.state,
+      error: a.error,
+      directory: a.target.cwd,
+      provider: a.target.provider,
+      sessionId: a.target.sessionId
+    }
+  }
+  private insert(target: LaunchTarget, key: string) {
     const next: Attempt = {
       id: randomUUID(),
       token: randomUUID(),
@@ -190,11 +220,12 @@ export class Launches {
     }
     this.db
       .prepare('INSERT INTO launches(provider,session_id,token,record) VALUES (?,?,?,?)')
-      .run(target.provider, target.sessionId, next.token, JSON.stringify(next))
-    return { token: next.token }
+      .run(target.provider, key, next.token, JSON.stringify(next))
+    return next.token
   }
-  private blockReason(target: Target) {
+  private blockReason(target: LaunchTarget) {
     if (target.provider === 'codex') {
+      if (!target.sessionId) return
       const presence = this.observe.codexPresence(target.sessionId)
       if (presence === 'running') return 'Codex is already open'
       if (presence === 'unknown') return 'Open is blocked because the Codex writer lock could not be checked.'
@@ -232,7 +263,7 @@ export class Launches {
     const row = this.db.prepare('SELECT record FROM launches WHERE token=?').get(token)
     if (row) return JSON.parse(String(row.record))
   }
-  report(req: ShimRequest): { granted: boolean; target?: Target } {
+  report(req: ShimRequest): { granted: boolean; target?: LaunchTarget } {
     const a = this.byToken(req.token)
     if (!a || !req.claim || !req.owner || !this.observe.alive(req.owner)) return { granted: false }
     if (a.state === 'pending' && req.event === 'claim') {

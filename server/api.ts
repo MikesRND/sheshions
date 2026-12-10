@@ -1,10 +1,12 @@
+import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { basename } from 'node:path'
 import type { Provider, Session, SessionList } from '../shared/model.ts'
 import { aliasMaxLength, uuid } from '../shared/model.ts'
 import { body } from './http.ts'
 import type { Catalog } from './inventory.ts'
 import { directoryExists } from './inventory.ts'
-import type { Action, Launches, Target } from './launches.ts'
+import type { Action, Launches, LaunchTarget, NewTarget, Target } from './launches.ts'
 
 type Services = {
   catalog: Pick<Catalog, 'refresh' | 'find' | 'rememberDirectory' | 'setAlias'>
@@ -12,7 +14,7 @@ type Services = {
   canLaunch: boolean
   canRename: boolean
   cli: (provider: Provider) => string
-  launch: (target: Target, token: string) => void
+  launch: (target: LaunchTarget, token: string) => void
   host: string
 }
 const actions = new Set<Action>(['open', 'retry', 'release'])
@@ -45,11 +47,50 @@ export function sessionApi(services: Services) {
         return json(res, 200, list)
       }
       const rename = req.url === '/api/alias'
-      if (req.method !== 'POST' || (!rename && req.url !== '/api/open'))
+      const create = req.url === '/api/new'
+      if (req.method !== 'POST' || (!create && !rename && req.url !== '/api/open'))
         return json(res, 404, { error: 'Unknown endpoint' })
       if (req.headers.origin !== 'http://' + host || req.headers['x-sheshions'] !== '1')
         return json(res, 403, { error: 'Invalid origin or request header' })
       const input = await body(req)
+      if (create) {
+        if (!services.canLaunch)
+          return json(res, 409, { error: 'Terminal launching is unavailable in this dashboard.' })
+        if (
+          !input ||
+          !['claude', 'codex'].includes(input.provider) ||
+          typeof input.requestId !== 'string' ||
+          !uuid.test(input.requestId)
+        )
+          return json(res, 400, { error: 'Invalid provider or launch request.' })
+        const { provider, directory, requestId } = input
+        // No await between lookup and insertion. Replays only observe the original launch, even after exit.
+        const existing = launches.newSessionStatus(requestId)
+        if (existing) {
+          if (existing.provider !== provider || existing.directory !== directory)
+            return json(res, 409, { error: 'This request already belongs to another launch.' })
+          return json(res, 200, existing)
+        }
+        if (!directoryExists(directory))
+          return json(res, 400, { error: 'Choose an existing absolute WSL directory.' })
+        const cli = services.cli(provider)
+        const title = (provider === 'claude' ? 'Claude ' : 'Codex ') + (basename(directory) || directory)
+        const target: NewTarget = {
+          mode: 'new',
+          cwd: directory,
+          cli,
+          title,
+          requestId,
+          ...(provider === 'claude' ? { provider: 'claude', sessionId: randomUUID() } : { provider: 'codex' })
+        }
+        const token = launches.newSession(target)
+        try {
+          services.launch(target, token)
+        } catch (err) {
+          launches.launchFailed(token, String(err))
+        }
+        return json(res, 202, launches.newSessionStatus(requestId))
+      }
       if (
         !input ||
         !['claude', 'codex'].includes(input.provider) ||

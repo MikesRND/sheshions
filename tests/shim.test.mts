@@ -3,8 +3,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { runShim, targetForShim } from '../server/launcher.ts'
-import type { ShimRequest, Target } from '../server/launches.ts'
+import { runShim, targetForShim, terminalArgs } from '../server/launcher.ts'
+import type { NewTarget, ShimRequest, Target } from '../server/launches.ts'
 import { Launches, observeSessions } from '../server/launches.ts'
 
 function setup(recovery = false) {
@@ -96,5 +96,60 @@ test('the recovery shim passes Claude one literal transcript path in the confirm
     ])
   } finally {
     f.close()
+  }
+})
+
+test('new sessions spawn the fresh CLI once in the selected directory and preserve request identity across restart', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'new ; with spaces '))
+  const path = join(dir, 'app.sqlite')
+  const cli = join(dir, 'cli')
+  const file = join(dir, 'calls')
+  const sessionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  const observe = observeSessions({ claude: dir, codex: dir })
+  observe.codexPresence = () => {
+    throw Error('A fresh Codex session has no known thread ID')
+  }
+  let store = new Launches(path, observe)
+  try {
+    writeFileSync(cli, '#!/bin/sh\npwd >> calls\nprintf "%s\\n" "$@" >> calls\n', { mode: 0o700 })
+    for (const provider of ['claude', 'codex'] as const) {
+      const requestId =
+        provider === 'claude'
+          ? 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+          : 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+      const target: NewTarget = {
+        mode: 'new',
+        cwd: dir,
+        cli,
+        title: 'project ; title',
+        requestId,
+        ...(provider === 'claude' ? { provider, sessionId } : { provider })
+      }
+      const token = store.newSession(target)
+      const args = terminalArgs(target, token, 'Ubuntu', '/usr/bin/node', '/opt/sheshions/main.ts')
+      assert.ok(args.every((arg) => !arg.includes(';') && !arg.includes(dir)))
+      assert.match(args[4], /^project title [a-c]{8}$/)
+      const transport = async (_socket: string, req: ShimRequest) => {
+        const reply = store.report(req)
+        return { granted: reply.granted, target: reply.target && targetForShim(reply.target) }
+      }
+      await runShim('', token, transport)
+      await assert.rejects(runShim('', token, transport), /refused/)
+      store.db.close()
+      store = new Launches(path, observe)
+      assert.equal(store.newSessionStatus(requestId)?.sessionId, target.sessionId)
+      assert.notEqual(store.newSessionStatus(requestId)?.state, 'pending')
+    }
+    assert.deepEqual(readFileSync(file, 'utf8').trimEnd().split('\n'), [
+      dir,
+      '--session-id',
+      sessionId,
+      dir,
+      '-C',
+      dir
+    ])
+  } finally {
+    store.db.close()
+    rmSync(dir, { recursive: true, force: true })
   }
 })

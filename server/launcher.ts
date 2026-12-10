@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { request } from 'node:http'
 import { resolve } from 'node:path'
-import type { ShimRequest, Target } from './launches.ts'
+import type { LaunchTarget, ShimRequest } from './launches.ts'
 import { identify } from './providers/claude/live.ts'
 
 export function pathFingerprint(env = process.env) {
@@ -13,7 +13,7 @@ export function pathFingerprint(env = process.env) {
 }
 
 // Send the server's CLI settings in the private grant, including on retries of old saved targets.
-export function targetForShim(target: Target, env = process.env) {
+export function targetForShim(target: LaunchTarget, env = process.env) {
   return {
     ...target,
     shellPath: env.PATH,
@@ -36,20 +36,27 @@ export function environmentForCli(target: ReturnType<typeof targetForShim>, tab 
   return env
 }
 
-export function terminalArgs(target: Target, token: string, distro: string, node: string, shim: string) {
+export function terminalArgs(
+  target: LaunchTarget,
+  token: string,
+  distro: string,
+  node: string,
+  shim: string
+) {
   if (
     !/^[a-zA-Z0-9][a-zA-Z0-9._ -]*$/.test(distro) ||
     !/^[a-f0-9-]{36}$/.test(token) ||
     ![node, shim].every((p) => /^\/[a-zA-Z0-9/._+ -]+$/.test(p))
   )
     throw new Error('Invalid WSL launcher argument')
-  if (!/^[a-fA-F0-9-]{36}$/.test(target.sessionId)) throw new Error('Invalid session ID')
+  const titleId = target.sessionId ?? target.requestId
+  if (!/^[a-fA-F0-9-]{36}$/.test(titleId)) throw new Error('Invalid launch title ID')
   const alias = target.title
     .replace(/[^a-zA-Z0-9._-]+/g, ' ')
     .trim()
     .replace(/^-+/, '')
     .trim()
-  const title = (alias.slice(0, 64) || target.provider) + ' ' + target.sessionId.slice(-8)
+  const title = (alias.slice(0, 64) || target.provider) + ' ' + titleId.slice(-8)
   return [
     '-w',
     '0',
@@ -98,6 +105,15 @@ async function send(
   })
 }
 
+function cliArgs(target: LaunchTarget) {
+  if (target.mode === 'new') {
+    return target.provider === 'claude' ? ['--session-id', target.sessionId] : ['-C', target.cwd]
+  }
+  return target.provider === 'claude'
+    ? ['--resume', target.transcriptPath ?? target.sessionId]
+    : ['resume', target.sessionId, '-C', target.cwd]
+}
+
 export async function runShim(socket: string, token: string, transport = send) {
   const owner = identify(process.pid)
   if (!owner) throw new Error('Cannot identify the launch process')
@@ -114,11 +130,7 @@ export async function runShim(socket: string, token: string, transport = send) {
   const env = environmentForCli(target)
   let child: ReturnType<typeof spawn>
   try {
-    const args =
-      target.provider === 'claude'
-        ? ['--resume', target.transcriptPath ?? target.sessionId]
-        : ['resume', target.sessionId, '-C', target.cwd]
-    child = spawn(target.cli, args, { cwd: target.cwd, stdio: 'inherit', env })
+    child = spawn(target.cli, cliArgs(target), { cwd: target.cwd, stdio: 'inherit', env })
   } catch (error) {
     await report('failed', { error: String(error) })
     throw error

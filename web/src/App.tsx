@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { SessionList, SessionRow } from '../../shared/model.ts'
+import { NewSession } from './NewSession.tsx'
 import { RenameSession } from './RenameSession.tsx'
 import { keyOf, sessionTree } from './tree.ts'
 import './style.css'
@@ -40,6 +41,7 @@ function App() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [project, setProject] = useState<string | null | undefined>(undefined)
+  const [creating, setCreating] = useState(false)
   const [filters, setFilters] = useState(savedFilters)
   const { sdk, subagents, archived, provider } = filters
   useEffect(() => {
@@ -225,10 +227,23 @@ function App() {
                   : 'Reading local session stores…')}
             </p>
           </div>
-          <button type="button" className="refresh" disabled={loading} onClick={() => void reload()}>
-            {loading ? 'Refreshing…' : '↻  Refresh'}
-          </button>
+          <div className="actions">
+            <button type="button" disabled={!data?.canLaunch} onClick={() => setCreating(true)}>
+              New session
+            </button>
+            <button type="button" className="refresh" disabled={loading} onClick={() => void reload()}>
+              {loading ? 'Refreshing…' : '↻  Refresh'}
+            </button>
+          </div>
         </header>
+        {creating && (
+          <NewSession
+            initialProject={project && !missingProjects.has(project) ? project : ''}
+            initialProvider={provider === 'codex' ? 'codex' : 'claude'}
+            onClose={() => setCreating(false)}
+            refresh={reload}
+          />
+        )}
         <div className="tools">
           <label className="search">
             <span aria-hidden="true">⌕</span>

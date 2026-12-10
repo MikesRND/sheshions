@@ -8,15 +8,15 @@ import { duplexPair } from 'node:stream'
 import { text } from 'node:stream/consumers'
 import test from 'node:test'
 import { sessionApi } from '../server/api.ts'
-import type { Observation, Target } from '../server/launches.ts'
+import type { NewTarget, Observation, Target } from '../server/launches.ts'
 import { Launches, observeSessions } from '../server/launches.ts'
 import { identify } from '../server/providers/claude/live.ts'
-import { aliasMaxLength, type Session } from '../shared/model.ts'
+import { aliasMaxLength, type Session, uuid } from '../shared/model.ts'
 
 const host = '127.0.0.1:4381'
 const origin = 'http://' + host
 const id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
-function setup(observe?: Observation, canRename = true) {
+function setup(observe?: Observation, canRename = true, canLaunch = true) {
   const session: Session = {
     id,
     provider: 'claude',
@@ -31,6 +31,7 @@ function setup(observe?: Observation, canRename = true) {
   }
   const rows = [session, { ...session, provider: 'codex' as const, title: 'Second provider' }]
   const targets: Target[] = []
+  const newTargets: NewTarget[] = []
   const remembered: [Session, string][] = []
   const tokens: string[] = []
   const guards = new Launches(
@@ -47,7 +48,7 @@ function setup(observe?: Observation, canRename = true) {
     sessionApi({
       host,
       launches: guards,
-      canLaunch: true,
+      canLaunch,
       canRename,
       catalog: {
         setAlias(session, alias) {
@@ -61,7 +62,8 @@ function setup(observe?: Observation, canRename = true) {
       },
       cli: (name) => '/usr/bin/' + name,
       launch(t, token) {
-        targets.push(t)
+        if (t.mode === 'new') newTargets.push(t)
+        else targets.push(t)
         tokens.push(token)
       }
     })
@@ -88,8 +90,94 @@ function setup(observe?: Observation, canRename = true) {
     const offset = response.indexOf('\r\n\r\n')
     return { status: Number(response.split(' ')[1]), value: JSON.parse(response.slice(offset + 4)) }
   }
-  return { session, rows, targets, tokens, guards, request, remembered }
+  return { session, rows, targets, newTargets, tokens, guards, request, remembered }
 }
+
+test('New coalesces repeated submissions and waits for provider records before listing sessions', async () => {
+  const f = setup()
+  const directory = mkdtempSync(join(tmpdir(), 'sheshions ; project '))
+  const send = (input: object) => f.request('POST', '/api/new', input)
+  try {
+    for (const [i, provider] of (['claude', 'codex'] as const).entries()) {
+      const requestId = i ? 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' : id
+      const input = { provider, directory, requestId, cli: '/fake', sessionId: id }
+      const before = (await f.request('GET', '/api/tree')).value.sessions.length
+      const [first, replay] = await Promise.all([send(input), send(input)])
+      assert.deepEqual(first.value, replay.value)
+      assert.equal(first.value.state, 'pending')
+      assert.equal(f.newTargets.length, i + 1)
+      assert.equal(f.newTargets[i].cwd, directory)
+      assert.equal(f.newTargets[i].cli, '/usr/bin/' + provider)
+      if (provider === 'claude') {
+        assert.match(first.value.sessionId, uuid)
+        assert.notEqual(first.value.sessionId, id)
+      } else assert.equal(first.value.sessionId, undefined)
+      assert.equal((await f.request('GET', '/api/tree')).value.sessions.length, before)
+      assert.equal((await send({ ...input, directory: '/' })).status, 409)
+      const owner = { pid: 11, start: '1', boot: 'fixture' }
+      const claim = { token: f.tokens[i], claim: 'claim', owner }
+      assert.ok(f.guards.report({ ...claim, event: 'claim' }).granted)
+      f.guards.report({ ...claim, event: 'started', child: { ...owner, pid: 12 }, direct: true })
+      assert.equal((await send(input)).value.state, 'started')
+      assert.equal(f.newTargets.length, i + 1)
+      f.rows.push({
+        ...f.session,
+        provider,
+        id: first.value.sessionId ?? 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+        project: directory,
+        cwd: directory
+      })
+      assert.equal((await f.request('GET', '/api/tree')).value.sessions.length, before + 1)
+      if (provider === 'claude')
+        assert.equal(
+          (await f.request('POST', '/api/open', { provider, id: first.value.sessionId })).status,
+          409
+        )
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+    f.guards.db.close()
+  }
+})
+
+test('a failed tab is reported on replay and an intentional second New can start', async () => {
+  const f = setup()
+  const input = { provider: 'codex', directory: tmpdir(), requestId: id }
+  try {
+    await f.request('POST', '/api/new', input)
+    f.guards.launchFailed(f.tokens[0], 'Windows Terminal could not start the tab')
+    const replay = await f.request('POST', '/api/new', input)
+    assert.equal(replay.value.state, 'ended')
+    assert.match(replay.value.error, /could not start/)
+    assert.equal(f.newTargets.length, 1)
+    await f.request('POST', '/api/new', { ...input, requestId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' })
+    assert.equal(f.newTargets.length, 2)
+  } finally {
+    f.guards.db.close()
+  }
+})
+
+test('New validates origin, provider, request ID, launch availability and the existing directory', async () => {
+  const f = setup()
+  const ro = setup(undefined, false, false)
+  const input = { provider: 'claude', requestId: id, directory: tmpdir() }
+  try {
+    for (const change of [
+      { provider: 'other' },
+      { requestId: 1 },
+      { directory: 'relative' },
+      { directory: join(tmpdir(), id + '-missing') }
+    ])
+      assert.equal((await f.request('POST', '/api/new', { ...input, ...change })).status, 400)
+    assert.equal((await f.request('POST', '/api/new', input, false)).status, 403)
+    assert.equal((await f.request('POST', '/api/new', input, true, 'bad.example')).status, 403)
+    assert.equal((await ro.request('POST', '/api/new', input)).status, 409)
+    assert.equal(f.tokens.length + ro.tokens.length, 0)
+  } finally {
+    f.guards.db.close()
+    ro.guards.db.close()
+  }
+})
 
 test('either running provider can be renamed locally and its next Open uses the saved alias', async () => {
   let running = true

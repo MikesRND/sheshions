@@ -17,6 +17,8 @@ Open the [dashboard](http://127.0.0.1:4381) in your Windows browser. Keep the WS
 
 ## Find and resume a session
 
+Select **New session**, choose Claude or Codex, and confirm the project directory. You can also enter an existing absolute WSL path for a project that has no sessions yet. **Start session** opens a named Windows Terminal tab. Return to the dashboard or select **Refresh** after the CLI records the conversation to see it in the list.
+
 - Choose a project in the sidebar, or press `/` to search by title, path, or session ID. The list refreshes when you return to the browser. Select **Refresh** to scan immediately.
 - Use **Filters** to include archived sessions and Codex subagents or hide Claude SDK sessions. The browser remembers your choices.
 - Forks appear under their parents. Select a title to inspect its session ID, directory, and parent evidence. A continuation opens at its latest part. Expand **parts** to resume an earlier one.
