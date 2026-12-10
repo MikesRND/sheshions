@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
-import type { Presence } from '../shared/model.ts'
+import { type Presence, uuid } from '../shared/model.ts'
 import type { ProcessId, SessionPresence } from './providers/claude/live.ts'
 import { bootId, isAlive, registeredSession, registrations } from './providers/claude/live.ts'
 import { writerHoldsLock } from './providers/codex/live.ts'
@@ -16,9 +16,9 @@ export type Target = Destination & {
   sessionId: string
   transcriptPath?: string
 }
-export type NewTarget = Destination & { mode: 'new'; requestId: string } & (
+export type NewTarget = Destination & { mode: 'new'; requestId: string; name?: string } & (
     | { provider: 'claude'; sessionId: string }
-    | { provider: 'codex'; sessionId?: never }
+    | { provider: 'codex'; sessionId?: string }
   )
 export type LaunchTarget = Target | NewTarget
 export type Action = 'open' | 'retry' | 'release'
@@ -39,13 +39,14 @@ type Attempt = {
   pathFingerprint?: string
 }
 export type ShimRequest = {
-  event: 'claim' | 'started' | 'failed' | 'exit'
+  event: 'claim' | 'bind' | 'ready' | 'started' | 'failed' | 'exit'
   token: string
   claim: string
   owner: ProcessId
   child?: ProcessId
   direct?: boolean
   error?: string
+  sessionId?: string
   pathFingerprint?: string
 }
 export type Observation = {
@@ -207,6 +208,7 @@ export class Launches {
       error: a.error,
       directory: a.target.cwd,
       provider: a.target.provider,
+      name: a.target.mode === 'new' ? a.target.name : undefined,
       sessionId: a.target.sessionId
     }
   }
@@ -281,10 +283,32 @@ export class Launches {
     ) {
       return { granted: false }
     }
-    if (req.event === 'claim') {
+    if (req.event === 'bind') {
+      const target = a.target
+      if (
+        a.state !== 'claimed' ||
+        target.mode !== 'new' ||
+        target.provider !== 'codex' ||
+        !target.name ||
+        typeof req.sessionId !== 'string' ||
+        !uuid.test(req.sessionId)
+      )
+        return { granted: false }
+      if (target.sessionId) return { granted: target.sessionId === req.sessionId }
+      target.sessionId = req.sessionId
+      // Publish the reservation before Codex names the thread and makes it visible to scanners.
+      this.db
+        .prepare('UPDATE launches SET session_id=?, record=? WHERE token=?')
+        .run(req.sessionId, JSON.stringify(a), a.token)
+      return { granted: true }
+    }
+    const namedCodex = a.target.mode === 'new' && a.target.provider === 'codex' && !!a.target.name
+    if (req.event === 'ready' && (!namedCodex || !a.target.sessionId || a.state !== 'claimed'))
+      return { granted: false }
+    if (req.event === 'claim' || req.event === 'ready') {
       if (a.state === 'claimed') {
-        // A lost grant reply can make the same shim retry before it spawns.
-        const reason = this.blockReason(a.target)
+        // The preparer's own writer lock is expected until it reports ready.
+        const reason = namedCodex && req.event === 'claim' ? undefined : this.blockReason(a.target)
         if (reason) {
           a.state = 'ended'
           a.error = reason

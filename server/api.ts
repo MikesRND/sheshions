@@ -18,6 +18,10 @@ type Services = {
   host: string
 }
 const actions = new Set<Action>(['open', 'retry', 'release'])
+function validName(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= aliasMaxLength && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value)
+}
+const nameError = `Use a single line of at most ${aliasMaxLength} characters.`
 function json(res: ServerResponse, code: number, value: unknown) {
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' })
   res.end(JSON.stringify(value))
@@ -64,10 +68,12 @@ export function sessionApi(services: Services) {
         )
           return json(res, 400, { error: 'Invalid provider or launch request.' })
         const { provider, directory, requestId } = input
+        if (input.name !== undefined && !validName(input.name)) return json(res, 400, { error: nameError })
+        const name = input.name?.trim() || undefined
         // No await between lookup and insertion. Replays only observe the original launch, even after exit.
         const existing = launches.newSessionStatus(requestId)
         if (existing) {
-          if (existing.provider !== provider || existing.directory !== directory)
+          if (existing.provider !== provider || existing.directory !== directory || existing.name !== name)
             return json(res, 409, { error: 'This request already belongs to another launch.' })
           return json(res, 200, existing)
         }
@@ -79,7 +85,8 @@ export function sessionApi(services: Services) {
           mode: 'new',
           cwd: directory,
           cli,
-          title,
+          title: name ?? title,
+          name,
           requestId,
           ...(provider === 'claude' ? { provider: 'claude', sessionId: randomUUID() } : { provider: 'codex' })
         }
@@ -103,12 +110,7 @@ export function sessionApi(services: Services) {
       if (!session) return json(res, 404, { error: 'Session unavailable. Refresh the list.' })
       if (rename) {
         if (!services.canRename) return json(res, 403, { error: 'Renaming is disabled in read-only mode.' })
-        if (
-          typeof input.alias !== 'string' ||
-          input.alias.length > aliasMaxLength ||
-          /[\p{Cc}\p{Zl}\p{Zp}]/u.test(input.alias)
-        )
-          return json(res, 400, { error: `Use a single line of at most ${aliasMaxLength} characters.` })
+        if (!validName(input.alias)) return json(res, 400, { error: nameError })
         const alias = input.alias.trim()
         catalog.setAlias(session, alias)
         return json(res, 200, { alias: alias || null })
