@@ -5,6 +5,7 @@ import { createInterface } from 'node:readline'
 import type { DatabaseSync } from 'node:sqlite'
 import type { DiscoveredSession } from '../../../shared/model.ts'
 import { uuid } from '../../../shared/model.ts'
+import { transcriptVersion } from '../../delete.ts'
 import { type ClaudeEvidence, lineageReader } from './lineage.ts'
 import { registrations } from './live.ts'
 
@@ -122,7 +123,8 @@ export async function scanClaude(
       const path = join(dir, file.name)
       try {
         const info = await stat(path, { bigint: true })
-        const signature = [parserVersion, info.dev, info.ino, info.size, info.ctimeNs, info.mtimeNs].join('/')
+        const version = transcriptVersion(info)
+        const signature = parserVersion + '/' + version
         const cache = select.get(path)
         let meta: Fields
         if (cache?.signature === signature) meta = JSON.parse(String(cache.metadata))
@@ -144,6 +146,7 @@ export async function scanClaude(
         const session: DiscoveredSession = {
           provider: 'claude',
           transcriptPath: path,
+          transcriptVersion: version,
           evidence: meta.evidence,
           firstActivity: meta.firstActivity,
           id,

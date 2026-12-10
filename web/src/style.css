@@ -315,6 +315,19 @@ header p {
   border-radius: 6px;
   overflow-wrap: anywhere;
 }
+.delete-session {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.delete-session p {
+  flex-basis: 100%;
+  margin: 0 0 4px;
+}
+.destructive {
+  color: #8d322b;
+}
 .group {
   margin: 26px 0;
 }

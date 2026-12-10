@@ -16,7 +16,12 @@ import { aliasMaxLength, type Session, uuid } from '../shared/model.ts'
 const host = '127.0.0.1:4381'
 const origin = 'http://' + host
 const id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
-function setup(observe?: Observation, canRename = true, canLaunch = true) {
+function setup(
+  observe?: Observation,
+  canRename = true,
+  canLaunch = true,
+  onDelete?: (session: Session) => Promise<void>
+) {
   const session: Session = {
     id,
     provider: 'claude',
@@ -50,7 +55,12 @@ function setup(observe?: Observation, canRename = true, canLaunch = true) {
       launches: guards,
       canLaunch,
       canRename,
+      canDelete: canRename,
       catalog: {
+        async deleteSession(session) {
+          await onDelete?.(session)
+          rows.splice(rows.indexOf(session), 1)
+        },
         setAlias(session, alias) {
           session.alias = alias || undefined
         },
@@ -92,6 +102,124 @@ function setup(observe?: Observation, canRename = true, canLaunch = true) {
   }
   return { session, rows, targets, newTargets, tokens, guards, request, remembered }
 }
+
+test('Delete requires a current confirmation for the exact provider and session', async (t) => {
+  const f = setup(undefined, true, false)
+  const ro = setup(undefined, false, false)
+  t.after(() => {
+    f.guards.db.close()
+    ro.guards.db.close()
+  })
+  const list = await f.request('GET', '/api/tree')
+  const readOnly = await ro.request('GET', '/api/tree')
+  assert.equal(list.value.canDelete, true)
+  assert.equal(readOnly.value.canDelete, false)
+  assert.equal(readOnly.value.sessions[0].deleteRevision, undefined)
+  const input = { provider: 'claude', id, confirm: true, revision: list.value.sessions[0].deleteRevision }
+  const remove = (data: object) => f.request('POST', '/api/delete', data)
+  assert.equal((await ro.request('POST', '/api/delete', input)).status, 403)
+  assert.equal((await f.request('POST', '/api/delete', input, false)).status, 403)
+  assert.equal((await f.request('POST', '/api/delete', input, true, 'localhost')).status, 403)
+  assert.equal((await remove({ ...input, confirm: false })).status, 400)
+  assert.equal((await remove({ ...input, revision: undefined })).status, 400)
+  assert.equal((await remove({ ...input, provider: 'codex' })).status, 409)
+  f.session.transcriptPath = '/different/bucket/' + id + '.jsonl'
+  assert.equal((await remove(input)).status, 409)
+  const [current] = (await f.request('GET', '/api/tree')).value.sessions
+  assert.equal(current.transcriptPath, undefined)
+  assert.equal(
+    (await remove({ ...input, revision: current.deleteRevision, transcriptPath: '/ignored' })).status,
+    200
+  )
+  assert.equal((await remove(input)).status, 404)
+  assert.deepEqual(
+    f.rows.map((s) => s.provider),
+    ['codex']
+  )
+})
+
+test('Delete rechecks activity and reserves a parent while its fork starts', async (t) => {
+  const f = setup()
+  t.after(() => f.guards.db.close())
+  for (const row of (await f.request('GET', '/api/tree')).value.sessions) {
+    const remove = () =>
+      f.request('POST', '/api/delete', {
+        provider: row.provider,
+        id,
+        confirm: true,
+        revision: row.deleteRevision
+      })
+    for (const presence of ['unknown', 'running'] as const) {
+      f.guards.observe.presence = () => presence
+      f.guards.observe.codexPresence = () => presence
+      assert.equal((await remove()).status, 409)
+    }
+    f.guards.observe.presence = () => 'absent'
+    f.guards.observe.codexPresence = () => 'absent'
+    const requestId = row.provider === 'claude' ? id : 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+    assert.equal(
+      (
+        await f.request('POST', '/api/fork', {
+          provider: row.provider,
+          parentId: id,
+          directory: tmpdir(),
+          requestId
+        })
+      ).status,
+      202
+    )
+    assert.match((await remove()).value.error, /fork is starting/)
+    assert.equal((await f.request('POST', '/api/open', { provider: row.provider, id })).status, 200)
+    assert.match((await remove()).value.error, /launch reservation/)
+  }
+  assert.equal(f.rows.length, 2)
+})
+
+test('a pending Delete excludes conflicting actions and releases the session after a provider failure', async (t) => {
+  let startDelete!: () => void
+  let finishDelete!: () => void
+  const entered = new Promise<void>((resolve) => {
+    startDelete = resolve
+  })
+  const finish = new Promise<void>((resolve) => {
+    finishDelete = resolve
+  })
+  let calls = 0
+  const f = setup(undefined, true, true, async () => {
+    if (++calls === 1) {
+      startDelete()
+      await finish
+      throw Error('Provider unavailable')
+    }
+  })
+  t.after(() => f.guards.db.close())
+  const input = { provider: 'codex', id }
+  const revision = (await f.request('GET', '/api/tree')).value.sessions[1].deleteRevision
+  const remove = () => f.request('POST', '/api/delete', { ...input, confirm: true, revision })
+  const first = remove()
+  await entered
+  try {
+    assert.equal((await remove()).status, 409)
+    assert.equal((await f.request('POST', '/api/open', input)).status, 409)
+    assert.equal((await f.request('POST', '/api/alias', { ...input, alias: 'Changing' })).status, 409)
+    assert.equal(
+      (
+        await f.request('POST', '/api/fork', {
+          provider: 'codex',
+          parentId: id,
+          requestId: id,
+          directory: tmpdir()
+        })
+      ).status,
+      409
+    )
+  } finally {
+    finishDelete()
+  }
+  assert.match((await first).value.error, /Provider unavailable/)
+  assert.equal((await remove()).status, 200)
+  assert.equal(calls, 2)
+})
 
 test('New coalesces repeated submissions and waits for provider records before listing sessions', async () => {
   const f = setup()

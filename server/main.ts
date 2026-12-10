@@ -64,13 +64,14 @@ async function serve() {
     cache: fixtureStores ? ':memory:' : paths.cache,
     legacyCache: readOnly && !fixtureStores ? paths.cache : undefined
   })
-  const launches = new Launches(wt ? appDatabase : ':memory:', observeSessions(paths))
+  const launches = new Launches(readOnly ? ':memory:' : appDatabase, observeSessions(paths))
   const api = sessionApi({
     catalog,
     launches,
     host,
     canLaunch: !!wt,
     canRename: !readOnly,
+    canDelete: !readOnly,
     cli: executable,
     launch(target, token) {
       if (!wt || !distro) throw Error('Windows Terminal is unavailable')
@@ -130,7 +131,8 @@ async function serve() {
   try {
     http.listen(port, '127.0.0.1')
     await once(http, 'listening')
-    if (wt) {
+    // All writable dashboards share the same launch and deletion guards.
+    if (!readOnly) {
       await mkdir(state, { recursive: true, mode: 0o700 })
       await chmod(state, 0o700)
       await listenPrivate(shim, socket)
