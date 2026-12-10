@@ -140,6 +140,44 @@ header p {
 .refresh {
   white-space: nowrap;
 }
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.new-session {
+  width: min(28rem, calc(100% - 2rem));
+  padding: 20px;
+  color: inherit;
+  border: 1px solid #cdd6ce;
+  border-radius: 9px;
+}
+.new-session::backdrop {
+  background: #1a2b2460;
+}
+.new-session h2 {
+  margin: 0 0 16px;
+}
+.new-session form,
+.new-session label {
+  display: grid;
+  gap: 6px;
+}
+.new-session form {
+  gap: 14px;
+}
+.new-session input,
+.new-session select {
+  font: inherit;
+  padding: 7px;
+  width: 100%;
+  border: 1px solid #cdd6ce;
+  border-radius: 4px;
+}
+.new-session p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
 .tools {
   margin: 28px 0;
 }
