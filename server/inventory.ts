@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
 import type { Session } from '../shared/model.ts'
 import { loadAliases, storeAlias } from './aliases.ts'
+import { deleteLocalSession } from './delete.ts'
 import { loadDirectories, storeDirectory } from './directories.ts'
 import { loadForkParents, resolveLineage } from './forest.ts'
 import { scanClaude } from './providers/claude/scan.ts'
@@ -144,6 +145,15 @@ export class Catalog {
   }
   find(provider: string, id: string) {
     return this.last?.sessions.find((s) => s.provider === provider && s.id === id)
+  }
+  async deleteSession(session: Session, codexCli?: string) {
+    await deleteLocalSession(session, this.paths, codexCli)
+    // An older scan may already be in flight. Evict its stale row before allowing another action.
+    await this.pending?.catch(() => {})
+    if (this.last)
+      this.last.sessions = this.last.sessions.filter(
+        (s) => s.provider !== session.provider || s.id !== session.id
+      )
   }
   setAlias(session: Session, alias: string) {
     if (!this.paths.state) throw Error('Alias storage is unavailable.')

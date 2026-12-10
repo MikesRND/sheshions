@@ -3,16 +3,18 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { basename } from 'node:path'
 import type { Provider, Session, SessionList } from '../shared/model.ts'
 import { aliasMaxLength, uuid } from '../shared/model.ts'
+import { deleteRevision } from './delete.ts'
 import { body } from './http.ts'
 import type { Catalog } from './inventory.ts'
 import { directoryExists } from './inventory.ts'
 import type { Action, Launches, LaunchTarget, NewTarget, Target } from './launches.ts'
 
 type Services = {
-  catalog: Pick<Catalog, 'refresh' | 'find' | 'rememberDirectory' | 'setAlias'>
+  catalog: Pick<Catalog, 'refresh' | 'find' | 'rememberDirectory' | 'setAlias' | 'deleteSession'>
   launches: Launches
   canLaunch: boolean
   canRename: boolean
+  canDelete: boolean
   cli: (provider: Provider) => string
   launch: (target: LaunchTarget, token: string) => void
   host: string
@@ -31,6 +33,8 @@ function identity(s: Session): Target {
 }
 
 export function sessionApi(services: Services) {
+  const deleting = new Set<string>()
+  const inProgress = { error: 'Deletion of this session is in progress.' }
   return async (req: IncomingMessage, res: ServerResponse) => {
     const { catalog, launches, host } = services
     if (req.headers.host !== host) return json(res, 403, { error: 'Invalid host' })
@@ -43,17 +47,24 @@ export function sessionApi(services: Services) {
           ...snapshot,
           canLaunch: services.canLaunch,
           canRename: services.canRename,
-          sessions: snapshot.sessions.map(({ transcriptPath, ...s }) => {
+          canDelete: services.canDelete,
+          sessions: snapshot.sessions.map((session) => {
+            const { transcriptPath, transcriptVersion, ...s } = session
             const { id, state, error } = launches.status(identity(s))
-            return id ? { ...s, launch: { id, state, error } } : s
+            return {
+              ...s,
+              deleteRevision: services.canDelete ? deleteRevision(session) : undefined,
+              launch: id ? { id, state, error } : undefined
+            }
           })
         }
         return json(res, 200, list)
       }
       const rename = req.url === '/api/alias'
+      const remove = req.url === '/api/delete'
       const fork = req.url === '/api/fork'
       const create = req.url === '/api/new' || fork
-      if (req.method !== 'POST' || (!create && !rename && req.url !== '/api/open'))
+      if (req.method !== 'POST' || (!create && !rename && !remove && req.url !== '/api/open'))
         return json(res, 404, { error: 'Unknown endpoint' })
       if (req.headers.origin !== 'http://' + host || req.headers['x-sheshions'] !== '1')
         return json(res, 403, { error: 'Invalid origin or request header' })
@@ -87,6 +98,7 @@ export function sessionApi(services: Services) {
           return json(res, 200, existing)
         }
         const parent = fork ? catalog.find(provider, parentId) : undefined
+        if (fork && deleting.has(provider + '/' + parentId)) return json(res, 409, inProgress)
         if (fork && !parent) return json(res, 404, { error: 'Parent session unavailable. Refresh the list.' })
         if (!directoryExists(directory))
           return json(res, 400, { error: 'Choose an existing absolute WSL directory.' })
@@ -115,11 +127,36 @@ export function sessionApi(services: Services) {
         !['claude', 'codex'].includes(input.provider) ||
         typeof input.id !== 'string' ||
         !uuid.test(input.id) ||
-        (!rename && !actions.has(input.action ?? 'open'))
+        (!rename && !remove && !actions.has(input.action ?? 'open'))
       )
         return json(res, 400, { error: 'Invalid session or action' })
+      const key = input.provider + '/' + input.id
+      if (remove) {
+        if (!services.canDelete) return json(res, 403, { error: 'Deletion is disabled in read-only mode.' })
+        if (input.confirm !== true || typeof input.revision !== 'string')
+          return json(res, 400, { error: 'Confirm deletion of the selected session.' })
+        if (deleting.has(key)) return json(res, 409, inProgress)
+        await catalog.refresh()
+      }
+      if (deleting.has(key)) return json(res, 409, inProgress)
       const session = catalog.find(input.provider, input.id)
       if (!session) return json(res, 404, { error: 'Session unavailable. Refresh the list.' })
+      if (remove) {
+        if (input.revision !== deleteRevision(session))
+          return json(res, 409, { error: 'The session changed. Review it and confirm deletion again.' })
+        const blocked = launches.deletionBlockReason(identity(session))
+        if (blocked) return json(res, 409, { error: blocked })
+        deleting.add(key)
+        try {
+          await catalog.deleteSession(
+            session,
+            session.provider === 'codex' ? services.cli('codex') : undefined
+          )
+        } finally {
+          deleting.delete(key)
+        }
+        return json(res, 200, { deleted: true })
+      }
       if (rename) {
         if (!services.canRename) return json(res, 403, { error: 'Renaming is disabled in read-only mode.' })
         if (!validName(input.alias)) return json(res, 400, { error: nameError })

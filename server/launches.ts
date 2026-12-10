@@ -137,6 +137,26 @@ export class Launches {
     const rows = this.db.prepare('SELECT record FROM launches WHERE ' + activeAttemptFilter).all()
     for (const row of rows) this.reconcile(JSON.parse(String(row.record)))
   }
+  deletionBlockReason(target: Target) {
+    const attempt = this.latest(target)
+    if (attempt && !['ended', 'superseded'].includes(attempt.state))
+      return 'This session has an active launch reservation. Finish the launch or close the session first.'
+    const forks = this.db
+      .prepare(`SELECT record FROM launches WHERE provider=?
+      AND json_extract(record, '$.target.fork.parentId')=?
+      AND json_extract(record, '$.state') IN ('pending', 'claimed', 'started')`)
+      .all(target.provider, target.sessionId)
+    for (const row of forks) {
+      const fork = this.reconcile(JSON.parse(String(row.record)))
+      if (
+        fork.state === 'pending' ||
+        fork.state === 'claimed' ||
+        (fork.state === 'started' && !fork.registered)
+      )
+        return 'A fork is starting from this session. Wait for it to finish starting.'
+    }
+    return this.blockReason(target, 'Delete')
+  }
   status(target: Target) {
     const a = this.latest(target)
     return {
@@ -229,12 +249,13 @@ export class Launches {
       .run(target.provider, key, next.token, JSON.stringify(next))
     return next.token
   }
-  private blockReason(target: LaunchTarget) {
+  private blockReason(target: LaunchTarget, action = 'Open') {
     if (target.provider === 'codex') {
       if (!target.sessionId) return
       const presence = this.observe.codexPresence(target.sessionId, 'launch')
       if (presence === 'running') return 'Codex is already open'
-      if (presence === 'unknown') return 'Open is blocked because the Codex writer lock could not be checked.'
+      if (presence === 'unknown')
+        return action + ' is blocked because the Codex writer lock could not be checked.'
       return
     }
     const result = this.observe.presence(target.sessionId)
@@ -242,11 +263,12 @@ export class Launches {
     if (presence === 'running') return 'Claude is already open'
     if (presence === 'unknown') {
       if (typeof result === 'string')
-        return 'Open is blocked while Claude has a registration in another process namespace.'
+        return action + ' is blocked while Claude has a registration in another process namespace.'
       return result.evidence
         .map(
           (e) =>
-            'Open is blocked by a registration from ' +
+            action +
+            ' is blocked by a registration from ' +
             e.scope +
             '. ' +
             e.path +

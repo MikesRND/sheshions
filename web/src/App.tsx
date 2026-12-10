@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { SessionList, SessionRow } from '../../shared/model.ts'
+import { DeleteSession } from './DeleteSession.tsx'
 import { NewSession } from './NewSession.tsx'
 import { ProjectSidebar } from './ProjectSidebar.tsx'
 import { RenameSession } from './RenameSession.tsx'
@@ -463,6 +464,27 @@ function App() {
                             </dd>
                           </React.Fragment>
                         ))}
+                        {data?.canDelete && s.deleteRevision && (
+                          <>
+                            <dt>History</dt>
+                            <dd>
+                              <DeleteSession
+                                session={s}
+                                refresh={reload}
+                                onDeleted={() => {
+                                  setData(
+                                    (current) =>
+                                      current && {
+                                        ...current,
+                                        sessions: current.sessions.filter((row) => keyOf(row) !== keyOf(s))
+                                      }
+                                  )
+                                  setDetail('')
+                                }}
+                              />
+                            </dd>
+                          </>
+                        )}
                       </dl>
                     )}
                     {detail === key && picker?.row === key && (

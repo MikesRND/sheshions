@@ -29,10 +29,11 @@ Enter an optional **Session name** to set the conversation’s title in Claude o
 - To give a session a local name, select its title, choose **Rename**, and save. This works while the session is running. Search finds both names. The next tab uses a shortened, sanitized version of the dashboard name and a session ID suffix. Clear the name and save to use the provider title again.
 - Select **Open** to resume in Windows Terminal. **Running** means Sheshions detected an active Claude registration or Codex writer lock. If the session is already running, continue in its existing terminal.
 - If a working directory has moved, choose a project or enter an existing absolute WSL path. Select **Open here** to confirm that checkout. You can save the replacement for future opens.
+- To permanently delete a local conversation, close its terminal, select its title, choose **Delete session…**, and confirm **Delete permanently**. Each deletion applies to one session. Its forks stay available. For a continuation, expand **parts** to choose which part to delete.
 
 ## Read-only access and local data
 
-Run `npm start -- --read-only` to browse with launching and renaming disabled. To print the inventory as JSON, including session titles, saved aliases, and directories, run `node server/main.ts --list`.
+Run `npm start -- --read-only` to browse with launching, renaming, and deletion disabled. To print the inventory as JSON, including session titles, saved aliases, and directories, run `node server/main.ts --list`.
 
 Sheshions reads Claude sessions from `~/.claude` and Codex sessions from `~/.codex`. It respects `CLAUDE_CONFIG_DIR` and `CODEX_HOME`. The dashboard listens on `127.0.0.1` and stores its own aliases, cache, directory choices, and launch records in `~/.local/share/sheshions`.
 
