@@ -22,6 +22,7 @@ Select **New session**, choose Claude or Codex, and confirm the project director
 Enter an optional **Session name** to set the conversation’s title in Claude or Codex and use it on the first terminal tab. Leave it blank for the provider’s default naming. You can give the session a separate dashboard alias later with **Rename**.
 
 - Choose a project in the sidebar, or press `/` to search by title, path, or session ID. The list refreshes when you return to the browser. Select **Refresh** to scan immediately.
+- Expand shared directory paths with their arrows. Select a project name to see its sessions. Drag the sidebar divider to resize it, or focus it and use the arrow keys. The browser remembers the width and collapsed paths.
 - Use **Filters** to include archived sessions and Codex subagents or hide Claude SDK sessions. The browser remembers your choices.
 - Forks appear under their parents. Select a title to inspect its session ID, directory, and parent evidence. A continuation opens at its latest part. Expand **parts** to resume an earlier one.
 - To branch a conversation, select its title and choose **Fork session…**. Confirm the directory and optionally name the child. The fork opens in its own tab and appears under the selected session once the provider records it. You can keep working in the parent while the child is open.

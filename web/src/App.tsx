@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { SessionList, SessionRow } from '../../shared/model.ts'
 import { NewSession } from './NewSession.tsx'
+import { ProjectSidebar } from './ProjectSidebar.tsx'
 import { RenameSession } from './RenameSession.tsx'
 import { keyOf, sessionTree } from './tree.ts'
 import './style.css'
@@ -170,46 +171,13 @@ function App() {
   }
   return (
     <div className="app">
-      <aside>
-        <div className="brand">
-          <span className="mark" aria-hidden="true">
-            ≋
-          </span>
-          Sheshions
-        </div>
-        <nav aria-label="Projects">
-          <button
-            type="button"
-            className={'navrow all ' + (project === undefined ? 'chosen' : '')}
-            onClick={() => setProject(undefined)}
-          >
-            <span>All sessions</span>
-            <b>{rows.length}</b>
-          </button>
-          <h2>Projects</h2>
-          {[...projects]
-            .sort(([a], [b]) => (a === null ? 1 : b === null ? -1 : a.localeCompare(b)))
-            .map(([p, n]) => (
-              <button
-                type="button"
-                key={p ?? 'unresolved'}
-                title={p ?? 'Unresolved'}
-                aria-current={project === p ? 'page' : undefined}
-                className={'navrow ' + (project === p ? 'chosen' : '')}
-                onClick={() => setProject(p)}
-              >
-                <span className="folder" aria-hidden="true">
-                  ▱
-                </span>
-                <span>
-                  {projectName(p)}
-                  {missingProjects.has(p) && ' (missing)'}
-                </span>
-                <b>{n}</b>
-              </button>
-            ))}
-        </nav>
-      </aside>
+      <ProjectSidebar
+        projects={projects}
+        missing={missingProjects}
+        selected={project}
+        onSelect={setProject}
+        total={rows.length}
+      />
       <main>
         <datalist id="project-directories">
           {[...new Set(data?.sessions.flatMap((s) => (s.project && s.projectExists ? [s.project] : [])))]
