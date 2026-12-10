@@ -38,7 +38,12 @@ gh api --method "$method" "$endpoint" --input - --jq '.name + " ruleset: " + .en
     {
       "type": "required_status_checks",
       "parameters": {
-        "required_status_checks": [{"context": "Conventional PR title"}],
+        "required_status_checks": [
+          {"context": "Conventional PR title"},
+          {"context": "Verify on Node 22.x"},
+          {"context": "Verify on Node 24.x"},
+          {"context": "Verify on Node 26.x"}
+        ],
         "strict_required_status_checks_policy": false
       }
     }

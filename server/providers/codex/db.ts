@@ -7,7 +7,14 @@ import { markRunningThreads } from './live.ts'
 import { rolloutParents } from './rollout.ts'
 
 export async function scanCodex(home: string, errors: string[]): Promise<DiscoveredSession[]> {
-  const names = (await readdir(home)).filter((n) => /^state_\d+\.sqlite$/.test(n))
+  let files: string[]
+  try {
+    files = await readdir(home)
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw e
+  }
+  const names = files.filter((n) => /^state_\d+\.sqlite$/.test(n))
   names.sort((a, b) => Number(b.slice(6, -7)) - Number(a.slice(6, -7)))
   if (!names.length) return []
   const result: DiscoveredSession[] = []

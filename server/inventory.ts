@@ -5,11 +5,12 @@ import { DatabaseSync } from 'node:sqlite'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
 import type { Session } from '../shared/model.ts'
 import { loadAliases, storeAlias } from './aliases.ts'
+import { loadDirectories, storeDirectory } from './directories.ts'
 import { resolveLineage } from './forest.ts'
 import { scanClaude } from './providers/claude/scan.ts'
 import { scanCodex } from './providers/codex/db.ts'
 
-export type ScanPaths = { claude: string; codex: string; cache: string }
+export type ScanPaths = { claude: string; codex: string; cache: string; state?: string; legacyCache?: string }
 export type Inventory = { sessions: Session[]; errors: string[]; scannedAt: number }
 export function directoryExists(path: unknown): path is string {
   if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\0')) return false
@@ -24,19 +25,18 @@ function assignmentKey(session: Pick<Session, 'cwd' | 'provider' | 'id'>) {
 }
 
 export async function scanInventory(paths: ScanPaths): Promise<Inventory> {
+  const choices = loadDirectories(paths.legacyCache, paths.state)
   const db = new DatabaseSync(paths.cache)
   try {
     db.exec(
       'CREATE TABLE IF NOT EXISTS claude_cache(path TEXT PRIMARY KEY, signature TEXT, metadata TEXT);' +
-        'CREATE TABLE IF NOT EXISTS project_roots(cwd TEXT PRIMARY KEY, root TEXT NOT NULL);' +
-        'CREATE TABLE IF NOT EXISTS directory_assignments(key TEXT PRIMARY KEY, directory TEXT NOT NULL)'
+        'CREATE TABLE IF NOT EXISTS project_roots(cwd TEXT PRIMARY KEY, root TEXT NOT NULL)'
     )
     const errors: string[] = []
     const sessions: Session[] = []
     const roots = new Map<string, string>()
     const remember = db.prepare('INSERT OR REPLACE INTO project_roots(cwd,root) VALUES (?,?)')
     const known = db.prepare('SELECT root FROM project_roots WHERE cwd=?')
-    const assignment = db.prepare('SELECT directory FROM directory_assignments WHERE key=?')
     function liveRoot(cwd: string) {
       const cached = roots.get(cwd)
       if (cached) return cached
@@ -82,7 +82,7 @@ export async function scanInventory(paths: ScanPaths): Promise<Inventory> {
           const saved = row.cwd && known.get(row.cwd)?.root
           const marker = (row.cwd ?? '').indexOf('/.claude/worktrees/')
           const inferred = row.cwd && marker > 0 ? row.cwd.slice(0, marker) : null
-          const chosen = assignment.get(assignmentKey(row))?.directory
+          const chosen = choices.get(assignmentKey(row))
           if (directoryExists(chosen)) replacementDirectory = chosen
           project =
             replacementDirectory ?? (typeof saved === 'string' ? saved : originalRoot || inferred || row.cwd)
@@ -126,15 +126,13 @@ export class Catalog {
   private last?: Inventory
   private pending?: Promise<Inventory>
   private paths: ScanPaths
-  private aliasFile?: string
-  constructor(paths: ScanPaths, aliasFile?: string) {
+  constructor(paths: ScanPaths) {
     this.paths = paths
-    this.aliasFile = aliasFile
   }
   refresh() {
     this.pending ??= scanInWorker(this.paths)
       .then((snapshot) => {
-        if (this.aliasFile) loadAliases(this.aliasFile, snapshot.sessions)
+        if (this.paths.state) loadAliases(this.paths.state, snapshot.sessions)
         this.last = snapshot
         return snapshot
       })
@@ -147,19 +145,12 @@ export class Catalog {
     return this.last?.sessions.find((s) => s.provider === provider && s.id === id)
   }
   setAlias(session: Session, alias: string) {
-    if (!this.aliasFile) throw Error('Alias storage is unavailable.')
-    storeAlias(this.aliasFile, session, alias)
+    if (!this.paths.state) throw Error('Alias storage is unavailable.')
+    storeAlias(this.paths.state, session, alias)
     session.alias = alias || undefined
   }
   rememberDirectory(session: Session, directory: string) {
-    const db = new DatabaseSync(this.paths.cache)
-    try {
-      db.prepare('INSERT OR REPLACE INTO directory_assignments(key,directory) VALUES (?,?)').run(
-        assignmentKey(session),
-        directory
-      )
-    } finally {
-      db.close()
-    }
+    if (!this.paths.state) throw Error('Directory storage is unavailable.')
+    storeDirectory(this.paths.state, assignmentKey(session), directory)
   }
 }

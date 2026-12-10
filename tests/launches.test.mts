@@ -201,6 +201,23 @@ test('Codex holds the tab through startup and releases the original thread after
   report(first, 'exit')
   assert.equal(store.status(t).state, 'pending')
 })
+test('Codex status refreshes only observe locks while Open and shim claim check for all writers', () => {
+  const { store, launch, report } = setup()
+  const t = { ...target, provider: 'codex' as const }
+  const purposes: string[] = []
+  store.observe.codexPresence = (_id, purpose) => {
+    purposes.push(purpose)
+    return 'absent'
+  }
+  const token = launch(t)
+  report(token, 'claim')
+  assert.deepEqual(purposes, ['launch', 'launch'])
+  purposes.length = 0
+  report(token, 'started', { child })
+  store.refreshActive()
+  store.status(t)
+  assert.deepEqual(purposes, ['status', 'status', 'status'])
+})
 test('a dashboard tab exiting does not permit Open while another Codex terminal still uses the thread', () => {
   const { store, launch, report } = setup()
   const t = { ...target, provider: 'codex' as const }
