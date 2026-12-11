@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { basename } from 'node:path'
 import type { Provider, Session, SessionList } from '../shared/model.ts'
-import { aliasMaxLength, uuid } from '../shared/model.ts'
+import { aliasMaxLength, isProvider, providerNames, uuid, validSessionId } from '../shared/model.ts'
 import { deleteRevision } from './delete.ts'
 import { body } from './http.ts'
 import type { Catalog } from './inventory.ts'
@@ -84,14 +84,15 @@ export function sessionApi(services: Services) {
           return json(res, 409, { error: 'Terminal launching is unavailable in this dashboard.' })
         if (
           !input ||
-          !['claude', 'codex'].includes(input.provider) ||
+          !isProvider(input.provider) ||
           typeof input.requestId !== 'string' ||
           !uuid.test(input.requestId)
         )
           return json(res, 400, { error: 'Invalid provider or launch request.' })
-        const { provider, directory, requestId } = input
+        const { directory, requestId } = input
+        const provider: Provider = input.provider
         const parentId = fork ? input.parentId : undefined
-        if (fork && (typeof parentId !== 'string' || !uuid.test(parentId)))
+        if (fork && !validSessionId(provider, parentId))
           return json(res, 400, { error: 'Choose a valid parent session.' })
         if (input.name !== undefined && !validName(input.name)) return json(res, 400, { error: nameError })
         const name = input.name?.trim() || undefined
@@ -113,7 +114,7 @@ export function sessionApi(services: Services) {
         if (!directoryExists(directory))
           return json(res, 400, { error: 'Choose an existing absolute WSL directory.' })
         const cli = services.cli(provider)
-        const title = provider === 'claude' ? 'Claude' : 'Codex'
+        const title = providerNames[provider]
         const target: NewTarget = {
           mode: 'new',
           cwd: directory,
@@ -123,7 +124,7 @@ export function sessionApi(services: Services) {
           name,
           requestId,
           fork: parent ? { parentId: parent.id, transcriptPath: parent.transcriptPath } : undefined,
-          ...(provider === 'claude' ? { provider: 'claude', sessionId: randomUUID() } : { provider: 'codex' })
+          ...(provider === 'claude' ? { provider, sessionId: randomUUID() } : { provider })
         }
         const token = launches.newSession(target)
         try {
@@ -135,9 +136,8 @@ export function sessionApi(services: Services) {
       }
       if (
         !input ||
-        !['claude', 'codex'].includes(input.provider) ||
-        typeof input.id !== 'string' ||
-        !uuid.test(input.id) ||
+        !isProvider(input.provider) ||
+        !validSessionId(input.provider, input.id) ||
         (!rename && !remove && !actions.has(input.action ?? 'open'))
       )
         return json(res, 400, { error: 'Invalid session or action' })
@@ -161,7 +161,7 @@ export function sessionApi(services: Services) {
         try {
           await catalog.deleteSession(
             session,
-            session.provider === 'codex' ? services.cli('codex') : undefined
+            session.provider === 'claude' ? undefined : services.cli(session.provider)
           )
         } finally {
           deleting.delete(key)

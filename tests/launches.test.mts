@@ -29,7 +29,8 @@ function setup(path = ':memory:', boot = 'boot') {
     registered: (id) => sessions.get(id.pid),
     presence: (id) =>
       [...sessions.entries()].some(([pid, sid]) => sid === id && living.has(pid)) ? 'running' : 'absent',
-    codexPresence: () => 'absent'
+    codexPresence: () => 'absent',
+    opencodePresence: () => 'absent'
   })
   const launch = (t = target) => {
     const { token } = store.request(t)

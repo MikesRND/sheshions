@@ -1,6 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import type { SessionList, SessionRow } from '../../shared/model.ts'
+import {
+  isProvider,
+  type Provider,
+  providerNames,
+  providers,
+  type SessionList,
+  type SessionRow
+} from '../../shared/model.ts'
 import { DeleteSession } from './DeleteSession.tsx'
 import { NewSession } from './NewSession.tsx'
 import { ProjectSidebar } from './ProjectSidebar.tsx'
@@ -11,7 +18,7 @@ import { type View, ViewBar } from './ViewBar.tsx'
 import './style.css'
 
 type Action = 'open' | 'retry' | 'release'
-const providerName = (s: SessionRow) => (s.provider === 'claude' ? 'Claude' : 'Codex')
+const providerName = (s: SessionRow) => providerNames[s.provider]
 const date = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
 const time = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
 const day = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })
@@ -39,16 +46,21 @@ function savedOpenGroups() {
     return new Set<string>()
   }
 }
-const defaultFilters = { sdk: true, subagents: false, archived: false, provider: 'all' }
+const defaultFilters: { sdk: boolean; subagents: boolean; archived: boolean; provider: Provider | 'all' } = {
+  sdk: true,
+  subagents: false,
+  archived: false,
+  provider: 'all'
+}
 const filterKey = 'sheshions.filters.v1'
-function savedFilters() {
+function savedFilters(): typeof defaultFilters {
   try {
     const value = JSON.parse(localStorage.getItem(filterKey) || '{}')
     return {
       sdk: typeof value.sdk === 'boolean' ? value.sdk : true,
       subagents: value.subagents === true,
       archived: value.archived === true,
-      provider: ['claude', 'codex'].includes(value.provider) ? String(value.provider) : 'all'
+      provider: isProvider(value.provider) ? value.provider : ('all' as const)
     }
   } catch {
     return defaultFilters
@@ -57,9 +69,11 @@ function savedFilters() {
 function stateLabel(s: SessionRow) {
   if (s.launch?.state === 'uncertain') return 'Check reservation'
   if (s.presence?.state === 'unknown')
-    return s.provider === 'codex' ? 'Check writer lock' : 'Check registration'
+    return { claude: 'Check registration', codex: 'Check writer lock', opencode: 'Check processes' }[
+      s.provider
+    ]
   if (s.presence?.state === 'running') return 'Running'
-  if (s.launch?.state === 'started') return s.provider === 'codex' ? 'Tab launched' : 'Starting'
+  if (s.launch?.state === 'started') return s.provider === 'claude' ? 'Starting' : 'Tab launched'
   if (s.launch?.state === 'pending' || s.launch?.state === 'claimed') return 'Starting'
   return ''
 }
@@ -577,7 +591,7 @@ function App() {
                   ''
                 : (creating.project ?? (project && !missingProjects.has(project) ? project : ''))
             }
-            initialProvider={creating.parent?.provider ?? (provider === 'codex' ? 'codex' : 'claude')}
+            initialProvider={creating.parent?.provider ?? (provider === 'all' ? 'claude' : provider)}
             parent={creating.parent}
             onClose={() => setCreating(undefined)}
             refresh={reload}
@@ -607,14 +621,14 @@ function App() {
           />
           <div className="filterbar">
             <fieldset className="segments" aria-label="Provider">
-              {['all', 'claude', 'codex'].map((p) => (
+              {(['all', ...providers] as const).map((p) => (
                 <button
                   type="button"
                   key={p}
                   aria-pressed={provider === p}
                   onClick={() => setFilters({ ...filters, provider: p })}
                 >
-                  {p === 'all' ? 'All providers' : p === 'claude' ? 'Claude' : 'Codex'}
+                  {p === 'all' ? 'All providers' : providerNames[p]}
                 </button>
               ))}
             </fieldset>
@@ -636,7 +650,7 @@ function App() {
                       checked={subagents}
                       onChange={(e) => setFilters({ ...filters, subagents: e.target.checked })}
                     />{' '}
-                    Include Codex subagents
+                    Include Codex and opencode subagents
                   </label>
                   <label>
                     <input

@@ -1,10 +1,10 @@
 # Sheshions
 
-Sheshions is a local dashboard for Claude Code and Codex sessions in WSL. Find a conversation by project, see where it branched, and resume it in a named Windows Terminal tab in its original working directory.
+Sheshions is a local dashboard for Claude Code, Codex, and opencode sessions in WSL. Find a conversation by project, see where it branched, and resume it in a named Windows Terminal tab in its original working directory.
 
 ## Get started
 
-Use Node.js 22.18 or later and npm in WSL. To resume sessions, make sure the provider CLI (`claude` or `codex`) and Windows Terminal (`wt.exe`) are on your WSL shell’s `PATH`. The session list reads the Linux kernel’s lock table to identify running Codex threads. Opening a thread also uses the `flock` utility to check for a writer the dashboard cannot see.
+Use Node.js 22.18 or later and npm in WSL. To resume sessions, make sure the provider CLI (`claude`, `codex`, or `opencode`) and Windows Terminal (`wt.exe`) are on your WSL shell’s `PATH`. The session list reads the Linux kernel’s lock table to identify running Codex threads and process command lines to identify running opencode sessions. Opening a thread also uses the `flock` utility to check for a writer the dashboard cannot see.
 
 ```sh
 git clone https://github.com/MikesRND/sheshions.git
@@ -17,34 +17,34 @@ Open the [dashboard](http://127.0.0.1:4381) in your Windows browser. Keep the WS
 
 ## Find and resume a session
 
-Select **New session**, choose Claude or Codex, and confirm the project directory. To start in a listed project, select **New session** on its heading instead. You can also enter an existing absolute WSL path for a project that has no sessions yet. **Start session** opens a named Windows Terminal tab. Return to the dashboard or select **Refresh** after the CLI records the conversation to see it in the list.
+Select **New session**, choose Claude, Codex, or opencode, and confirm the project directory. To start in a listed project, select **New session** on its heading instead. You can also enter an existing absolute WSL path for a project that has no sessions yet. **Start session** opens a named Windows Terminal tab. Return to the dashboard or select **Refresh** after the CLI records the conversation to see it in the list.
 
-Enter an optional **Session name** to set the conversation’s title in Claude or Codex and use it on the first terminal tab. Leave it blank for the provider’s default naming. Each tab title starts with the project’s folder name, such as `sheshions:Claude 1a2b3c4d`, and ends with the last eight characters of the session ID. You can give the session a separate dashboard alias later with **Rename**.
+Enter an optional **Session name** to set the conversation’s title in the provider and use it on the first terminal tab. Leave it blank for the provider’s default naming. Each tab title starts with the project’s folder name, such as `sheshions:Claude 1a2b3c4d`, and ends with the last eight characters of the session ID. You can give the session a separate dashboard alias later with **Rename**.
 
 - Choose a project in the sidebar, or press `/` to search by title, path, or session ID. The list refreshes when you return to the browser. Select **Refresh** to scan immediately.
 - The row under the search box chooses the page. **Recent sessions** is one timeline across every project, newest first, with running sessions at the top and a divider for each period. **All projects** lists projects by name. Each one shows its three newest sessions. Select **Show more** to see the rest. A search lists every match. The browser remembers your choice.
 - To show one project, select it under **Recent projects**, in the sidebar, or in the **Project** column. **Recent projects** lists the projects you used last, as many as fit on the row.
 - A session and its forks move as one, placed by the newest matching session. A fork made in another project stays under its parent and shows its own project.
 - Expand shared directory paths with their arrows. Select a project name to see its sessions. Drag the sidebar divider to resize it, or focus it and use the arrow keys. The browser remembers the width and collapsed paths.
-- Use **Filters** to include archived sessions and Codex subagents or hide Claude SDK sessions. The browser remembers your choices.
+- Use **Filters** to include archived sessions and Codex or opencode subagents, or to hide Claude SDK sessions. The browser remembers your choices.
 - Forks appear under their parents. Select a title to inspect its session ID, directory, and parent evidence. A continuation opens at its latest part. Expand **parts** to resume an earlier one.
-- To branch a conversation, select its title and choose **Fork session…**. Confirm the directory and optionally name the child. The fork opens in its own tab and appears under the selected session once the provider records it. You can keep working in the parent while the child is open.
+- To branch a conversation, select its title and choose **Fork session…**. Confirm the directory and optionally name the child. The fork opens in its own tab and appears under the selected session once the provider records it. You can keep working in the parent while the child is open. For a named opencode session or an opencode fork, Sheshions briefly runs `opencode serve` on `127.0.0.1` with a random password to create the session, then opens it. An opencode fork made outside the dashboard shows as **Possible fork** when its `(fork #N)` title identifies one parent.
 - To give a session a local name, select its title, choose **Rename**, and save. This works while the session is running. Search finds both names. The next tab uses the project folder name, then a shortened, sanitized version of the dashboard name and the session ID suffix. Clear the name and save to use the provider title again.
-- Select **Open** to resume in Windows Terminal. **Running** means Sheshions detected an active Claude registration or Codex writer lock. If the session is already running, continue in its existing terminal.
+- Select **Open** to resume in Windows Terminal. **Running** means Sheshions detected an active Claude registration, a Codex writer lock, or an opencode process started with that session’s ID. opencode does not record a switch inside a running TUI. The session you switch to is not detected, and the one the TUI started with stays **Running**, blocking Open, until you close that tab. If the session is already running, continue in its existing terminal.
 - If a working directory has moved, choose a project or enter an existing absolute WSL path. Select **Open here** to confirm that checkout. You can save the replacement for future opens.
-- To permanently delete a local conversation, close its terminal, select its title, choose **Delete session…**, and confirm **Delete permanently**. Each deletion applies to one session. Its forks stay available. For a continuation, expand **parts** to choose which part to delete.
+- To permanently delete a local conversation, close its terminal, select its title, choose **Delete session…**, and confirm **Delete permanently**. Each deletion applies to one session. Its forks stay available. opencode also deletes the session’s subagent sessions. For a continuation, expand **parts** to choose which part to delete.
 
 ## Read-only access and local data
 
 Run `npm start -- --read-only` to browse with launching, renaming, and deletion disabled. To print the inventory as JSON, including session titles, saved aliases, and directories, run `node server/main.ts --list`.
 
-Sheshions reads Claude sessions from `~/.claude` and Codex sessions from `~/.codex`. It respects `CLAUDE_CONFIG_DIR` and `CODEX_HOME`. The dashboard listens on `127.0.0.1` and stores its own aliases, cache, directory choices, and launch records in `~/.local/share/sheshions`.
+Sheshions reads Claude sessions from `~/.claude`, Codex sessions from `~/.codex`, and opencode sessions from `~/.local/share/opencode/opencode.db`. It respects `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `XDG_DATA_HOME`, and `OPENCODE_DB`. The dashboard listens on `127.0.0.1` and stores its own aliases, cache, directory choices, and launch records in `~/.local/share/sheshions`.
 
 | Setting | Purpose |
 | --- | --- |
 | `SHESHIONS_PORT` | Change the dashboard port (default `4381`). |
 | `SHESHIONS_DATA_DIR` | Choose where Sheshions stores its data. |
-| `SHESHIONS_CLAUDE_HOME` / `SHESHIONS_CODEX_HOME` | Browse alternate session stores. Setting either enables read-only mode. |
+| `SHESHIONS_CLAUDE_HOME` / `SHESHIONS_CODEX_HOME` / `SHESHIONS_OPENCODE_HOME` | Browse alternate session stores. The opencode setting is a data directory that contains `opencode.db`. Setting any of them enables read-only mode. |
 
 ## Contributing
 

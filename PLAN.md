@@ -1,6 +1,6 @@
 # Sheshions
 
-A local WSL dashboard for Claude Code and Codex sessions. The first release is a project tree you can use to find a session and open it in a named Windows Terminal tab.
+A local WSL dashboard for Claude Code, Codex, and opencode sessions. The first release is a project tree you can use to find a session and open it in a named Windows Terminal tab.
 
 ## Build order
 
@@ -29,6 +29,7 @@ The list groups both providers by project and resolves fork, continuation and su
 - **Claude 2.1.340 and SDK 0.3.309.** In a throwaway PTY session the CLI registered its own PID and start time. Both `/branch` and `/clear` changed the session ID in that registration. The native branch result identified its immediate parent. A separate `--fork-session` inherited its grandparent’s marker, and a bare `/clear` omitted the predecessor ID. Treat copied markers as candidates. Leave an unknown parent unresolved. When explicit fork and clear records name the same pair, display a fork and retain both records in the details.
 - **Rename.** An idle SDK rename appended a title record and the CLI resumed the correct ID by its new name. The SDK also wrote a title while a throwaway session was live. Native picker and sidecar precedence can be settled with the rename feature.
 - **Codex 0.175.0.** An isolated stdio App Server forked by stored thread ID and read back a rename with and without experimental API opt-in. Check the installed daemon before enabling those RPC actions.
+- **opencode 1.19.6.** Sessions live in the `session` table of `$XDG_DATA_HOME/opencode/opencode.db`, with IDs of the form `ses_` plus 26 characters. `parent_id` marks a subagent child. A fork copies the messages, keeps their times, and records no parent. Its title is the parent’s title plus ` (fork #N)`. The TUI’s `--fork` never reports the child, so the shim creates named sessions and forks through a short-lived `opencode serve` with a random password, then opens the child with `--session`. opencode keeps no per-session lock, so Running and Open check process command lines for `--session`. Its shared log names a session only when a prompt runs, so it cannot show which session a TUI has open. A switch inside the TUI leaves the original ID in its arguments. `opencode session delete` removes subagent children, logs most failures, and still exits 0, so deletion confirms the row is gone. An isolated sandbox verified create, fork, rename, delete and process detection against the real binary.
 
 ## Run the checks
 

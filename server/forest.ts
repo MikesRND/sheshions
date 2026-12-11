@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
-import { type Lineage, type Session, uuid } from '../shared/model.ts'
+import { type Lineage, providers, type Session, validSessionId } from '../shared/model.ts'
 
 // The explicit source survives CLI transcripts that only carry a copied grandparent marker.
 export function loadForkParents(state: string | undefined, sessions: Session[]) {
@@ -43,12 +43,14 @@ function rank(e: Lineage) {
 }
 
 export function resolveLineage(sessions: Session[]) {
-  for (const provider of ['claude', 'codex']) {
+  for (const provider of providers) {
     const rows = sessions.filter((s) => s.provider === provider)
     const byId = new Map(rows.map((s) => [s.id, s]))
     const edges = rows
       .flatMap((s) => s.evidence ?? [])
-      .filter((e) => uuid.test(e.parent) && uuid.test(e.child) && e.parent !== e.child)
+      .filter(
+        (e) => validSessionId(provider, e.parent) && validSessionId(provider, e.child) && e.parent !== e.child
+      )
     for (const s of rows) {
       delete s.parent
       delete s.parentTie

@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
-import { type Presence, uuid } from '../shared/model.ts'
+import { type Presence, type Provider, validSessionId } from '../shared/model.ts'
 import type { ProcessId, SessionPresence } from './providers/claude/live.ts'
 import { bootId, isAlive, registeredSession, registrations } from './providers/claude/live.ts'
 import { visibleWriter, writerHoldsLock } from './providers/codex/live.ts'
+import { opencodePresence } from './providers/opencode/live.ts'
 
 type Destination = {
-  provider: 'claude' | 'codex'
+  provider: Provider
   cwd: string
   cli: string
   title: string
@@ -23,8 +24,16 @@ export type NewTarget = Destination & {
   requestId: string
   name?: string
   fork?: { parentId: string; transcriptPath?: string }
-} & ({ provider: 'claude'; sessionId: string } | { provider: 'codex'; sessionId?: string })
+} & (
+    | { provider: 'claude'; sessionId: string }
+    | { provider: 'codex'; sessionId?: string }
+    | { provider: 'opencode'; sessionId?: string }
+  )
 export type LaunchTarget = Target | NewTarget
+// Codex and opencode create a named session or fork in the shim before the interactive CLI opens it.
+export function prepared(target: LaunchTarget) {
+  return target.mode === 'new' && target.provider !== 'claude' && !!(target.name || target.fork)
+}
 export type Action = 'open' | 'retry' | 'release'
 type State = 'pending' | 'claimed' | 'started' | 'uncertain' | 'ended' | 'superseded'
 const activeAttemptFilter = "json_extract(record, '$.state') IN ('claimed', 'started')"
@@ -58,6 +67,7 @@ export type Observation = {
   registered: (id: ProcessId) => string | undefined
   presence: (sessionId: string) => SessionPresence | Presence
   codexPresence: (sessionId: string, purpose: 'status' | 'launch') => SessionPresence
+  opencodePresence: (sessionId: string) => SessionPresence
   boot: string
 }
 
@@ -75,7 +85,8 @@ export function observeSessions({ claude, codex }: { claude: string; codex?: str
       } catch {
         return 'unknown'
       }
-    }
+    },
+    opencodePresence: (id) => opencodePresence(id)
   }
 }
 
@@ -109,7 +120,12 @@ export class Launches {
       a.state = a.target.provider === 'claude' ? 'uncertain' : 'ended'
       this.save(a)
     } else if (a.state === 'started' && a.child && a.owner) {
-      if (a.target.provider === 'codex') {
+      if (a.target.provider === 'opencode') {
+        // The TUI names its session in its arguments, so the dashboard's own child is the evidence.
+        if (!this.observe.alive(a.owner) || !this.observe.alive(a.child)) a.state = 'ended'
+        else if (a.target.sessionId && !a.registered) a.registered = true
+        else return a
+      } else if (a.target.provider === 'codex') {
         if (!this.observe.alive(a.owner)) a.state = 'ended'
         else if (a.target.sessionId) {
           const presence = this.observe.codexPresence(a.target.sessionId, 'status')
@@ -198,6 +214,7 @@ export class Launches {
     }
     if (action === 'retry' && (!a || a.id !== expected || a.state !== 'pending')) return {}
     if (action === 'open' && a?.state === 'started') {
+      if (target.provider === 'opencode') return { reason: 'opencode is already open' }
       if (target.provider === 'codex')
         return {
           reason: a.registered
@@ -252,6 +269,14 @@ export class Launches {
     return next.token
   }
   private blockReason(target: LaunchTarget, action = 'Open') {
+    if (target.provider === 'opencode') {
+      if (!target.sessionId) return
+      const presence = this.observe.opencodePresence(target.sessionId)
+      if (presence === 'running') return 'opencode is already open'
+      if (presence === 'unknown')
+        return action + ' is blocked because running opencode processes could not be checked.'
+      return
+    }
     if (target.provider === 'codex') {
       if (!target.sessionId) return
       const presence = this.observe.codexPresence(target.sessionId, 'launch')
@@ -316,10 +341,8 @@ export class Launches {
       if (
         a.state !== 'claimed' ||
         target.mode !== 'new' ||
-        target.provider !== 'codex' ||
-        (!target.name && !target.fork) ||
-        typeof req.sessionId !== 'string' ||
-        !uuid.test(req.sessionId) ||
+        !prepared(target) ||
+        !validSessionId(target.provider, req.sessionId) ||
         req.sessionId === target.fork?.parentId
       )
         return { granted: false }
@@ -331,14 +354,13 @@ export class Launches {
         .run(req.sessionId, JSON.stringify(a), a.token)
       return { granted: true }
     }
-    const preparedCodex =
-      a.target.mode === 'new' && a.target.provider === 'codex' && !!(a.target.name || a.target.fork)
-    if (req.event === 'ready' && (!preparedCodex || !a.target.sessionId || a.state !== 'claimed'))
+    const preparing = prepared(a.target)
+    if (req.event === 'ready' && (!preparing || !a.target.sessionId || a.state !== 'claimed'))
       return { granted: false }
     if (req.event === 'claim' || req.event === 'ready') {
       if (a.state === 'claimed') {
         // The preparer's own writer lock is expected until it reports ready.
-        const reason = preparedCodex && req.event === 'claim' ? undefined : this.blockReason(a.target)
+        const reason = preparing && req.event === 'claim' ? undefined : this.blockReason(a.target)
         if (reason) {
           a.state = 'ended'
           a.error = reason

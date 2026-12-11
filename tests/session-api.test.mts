@@ -47,7 +47,8 @@ function setup(
       alive: () => true,
       registered: () => undefined,
       presence: () => 'absent',
-      codexPresence: () => 'absent'
+      codexPresence: () => 'absent',
+      opencodePresence: () => 'absent'
     }
   )
   const app = createServer(
@@ -410,7 +411,8 @@ test('either running provider can be renamed locally and its next Open uses the 
     alive: () => true,
     registered: () => undefined,
     presence,
-    codexPresence: presence
+    codexPresence: presence,
+    opencodePresence: presence
   })
   try {
     for (const provider of ['claude', 'codex']) {
