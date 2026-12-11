@@ -6,7 +6,9 @@ import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
 import { opencodeId } from '../../../shared/model.ts'
 
-const listening = /^opencode server listening on (http:\/\/127\.0\.0\.1:\d+)\s*$/
+// opencode 1 prints "opencode server listening on <url>" and serves its API at the root. opencode 2 prints
+// "server listening on <url>", serves the API under /api and wraps each result in data.
+const listening = /^(opencode )?server listening on (http:\/\/127\.0\.0\.1:\d+)\s*$/
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 // Signal 0 finds a group while any member remains, but a member that exited stays in the group as a
@@ -71,7 +73,8 @@ export async function prepareSession(
   options: { name?: string; parentId?: string },
   reserve: (id: string) => Promise<void>
 ): Promise<string> {
-  const username = 'sheshions'
+  // opencode 1 takes the username from OPENCODE_SERVER_USERNAME. opencode 2 ignores it and expects this one.
+  const username = 'opencode'
   const password = randomBytes(24).toString('base64url')
   const deadline = AbortSignal.timeout(20_000)
   const server = spawn(cli, ['serve', '--hostname', '127.0.0.1', '--port', '0'], {
@@ -84,19 +87,19 @@ export async function prepareSession(
   let created: string | undefined
   let failure: { error: unknown } | undefined
   try {
-    const base = await new Promise<string>((ready, fail) => {
+    const { base, api } = await new Promise<{ base: string; api: string }>((ready, fail) => {
       const timeout = () => fail(Error('opencode timed out while preparing the session.'))
       deadline.addEventListener('abort', timeout, { once: true })
       server.on('error', fail)
       lines.on('line', (line) => {
         const match = listening.exec(line)
-        if (match) ready(match[1])
+        if (match) ready({ base: match[2], api: match[1] ? '' : '/api' })
       })
       lines.once('close', () => fail(Error('opencode exited before its server started.')))
     })
     const authorization = 'Basic ' + Buffer.from(username + ':' + password).toString('base64')
     async function call(method: string, path: string, body: object) {
-      const url = new URL(path, base)
+      const url = new URL(api + path, base)
       url.searchParams.set('directory', cwd)
       const response = await fetch(url, {
         method,
@@ -105,7 +108,7 @@ export async function prepareSession(
         signal: deadline
       })
       const text = await response.text()
-      let value: { id?: unknown; data?: { message?: unknown }; message?: unknown } | undefined
+      let value: { id?: unknown; data?: { id?: unknown; message?: unknown }; message?: unknown } | undefined
       try {
         value = JSON.parse(text)
       } catch {
@@ -115,12 +118,15 @@ export async function prepareSession(
         const reason = value?.data?.message ?? value?.message ?? response.status
         throw Error('opencode ' + method + ' ' + url.pathname + ': ' + reason)
       }
-      return value
+      return api ? value?.data : value
     }
     const parent = options.parentId
     const session = parent
       ? await call('POST', '/session/' + encodeURIComponent(parent) + '/fork', {})
-      : await call('POST', '/session', options.name ? { title: options.name } : {})
+      : await call('POST', '/session', {
+          ...(options.name ? { title: options.name } : {}),
+          ...(api ? { location: { directory: cwd } } : {})
+        })
     const id = session?.id
     if (typeof id !== 'string' || !opencodeId.test(id) || id === parent)
       throw Error('opencode returned an invalid session ID.')
