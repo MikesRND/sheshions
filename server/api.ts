@@ -164,7 +164,7 @@ export function sessionApi(services: Services) {
         } catch (e) {
           return json(res, 409, {
             error:
-              'Delete is blocked because the subagent sessions could not be checked. ' +
+              'Delete is blocked because the sessions it would remove could not be checked. ' +
               (e instanceof Error ? e.message : String(e))
           })
         }

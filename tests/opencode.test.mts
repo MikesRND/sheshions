@@ -25,7 +25,7 @@ import type { NewTarget, Observation, ShimRequest, Target } from '../server/laun
 import { Launches } from '../server/launches.ts'
 import { bootId } from '../server/providers/claude/live.ts'
 import { runningSessions, sessionArgument } from '../server/providers/opencode/live.ts'
-import { opencodeDatabase, sessionDescendants } from '../server/providers/opencode/scan.ts'
+import { opencodeDatabase, sessionDescendants, sessionRecorded } from '../server/providers/opencode/scan.ts'
 import type { Session } from '../shared/model.ts'
 
 const ids = {
@@ -176,6 +176,173 @@ test('a missing or unreadable opencode store does not hide the other providers',
   }
 })
 
+// opencode 2 adds session_v2, copies each opencode 1 session into it newest ID first, and leaves the
+// opencode 1 rows behind. These are the columns opencode 2.5.1 reads, in the tables it adds.
+function upgrade(db: DatabaseSync) {
+  db.exec(`CREATE TABLE session_v2 (id text PRIMARY KEY, project_id text NOT NULL, workspace_id text,
+      parent_id text, fork_session_id text, fork_boundary text, slug text NOT NULL, directory text NOT NULL,
+      path text, title text, version text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL,
+      time_archived integer);
+    CREATE TABLE session_message (id text PRIMARY KEY, session_id text NOT NULL, type text NOT NULL,
+      seq integer NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL);
+    CREATE TABLE kv (key text PRIMARY KEY, value text NOT NULL, time_created integer NOT NULL,
+      time_updated integer NOT NULL)`)
+}
+
+test('opencode 2 lists session_v2 with the opencode 1 sessions it has not copied yet', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sheshions-opencode-v2-'))
+  try {
+    const repo = join(dir, 'repo')
+    mkdirSync(repo)
+    execFileSync('git', ['init', '-q', repo], { stdio: 'ignore' })
+    const sql = join(dir, 'opencode.db')
+    const db = database(sql)
+    upgrade(db)
+    db.prepare('INSERT INTO project VALUES (?,?,?,?,?,?,?)').run('p1', repo, 'git', null, 1, 1, '[]')
+    // IDs sort newest first, the order of the copy.
+    const v2 = {
+      copied: 'ses_d9b000000001aaaaaaaaaaaaaa',
+      deleted: 'ses_d9a000000001bbbbbbbbbbbbbb',
+      pending: 'ses_d99000000001cccccccccccccc',
+      pendingAgent: 'ses_d98000000001dddddddddddddd',
+      untitled: 'ses_d97000000001eeeeeeeeeeeeee',
+      fork: 'ses_d96000000001ffffffffffffff',
+      agent: 'ses_d95000000001gggggggggggggg',
+      // opencode 1 recorded no fork parent, and its copy has none either.
+      legacyParent: 'ses_d9c000000001hhhhhhhhhhhhhh',
+      legacyFork: 'ses_d9bf00000001iiiiiiiiiiiiii',
+      // opencode 2 records every fork's parent, so this title is only a name.
+      topic: 'ses_d94000000001jjjjjjjjjjjjjj',
+      topicNamedLikeFork: 'ses_d93000000001kkkkkkkkkkkkkk'
+    }
+    const old = db.prepare("INSERT INTO session VALUES (?,'p1',NULL,?,'slug',?,'',?,'1.19.6',?,?,NULL)")
+    old.run(v2.copied, null, repo, 'Title before the upgrade', 1000, 1100)
+    old.run(v2.deleted, null, repo, 'Deleted after the copy', 2000, 2100)
+    old.run(v2.pending, null, repo, 'Not copied yet', 3000, 3100)
+    old.run(v2.pendingAgent, v2.pending, repo, 'Child session - 2026-12-11T15:24:26.067Z', 3500, 3600)
+    old.run(v2.legacyParent, null, repo, 'Legacy plan', 500, 550)
+    old.run(v2.legacyFork, null, repo, 'Legacy plan (fork #1)', 600, 650)
+    const add =
+      db.prepare(`INSERT INTO session_v2 (id, project_id, parent_id, fork_session_id, slug, directory,
+      title, version, time_created, time_updated) VALUES (?,'p1',?,?,'slug',?,?,'2.5.1',?,?)`)
+    add.run(v2.copied, null, null, repo, 'Renamed in opencode 2', 1000, 9000)
+    add.run(v2.untitled, null, null, repo, null, 4000, 4100)
+    add.run(v2.fork, null, v2.copied, repo, 'Renamed in opencode 2 (fork #1)', 5000, 5100)
+    add.run(v2.agent, v2.untitled, null, repo, 'Explore the scan', 6000, 6100)
+    add.run(v2.legacyParent, null, null, repo, 'Legacy plan', 500, 550)
+    add.run(v2.legacyFork, null, null, repo, 'Legacy plan (fork #1)', 600, 650)
+    add.run(v2.topic, null, null, repo, 'Topic', 7000, 7100)
+    add.run(v2.topicNamedLikeFork, null, null, repo, 'Topic (fork #1)', 8000, 8100)
+    const say = db.prepare('INSERT INTO session_message VALUES (?,?,?,?,4001,4001,?)')
+    say.run('msg_1', v2.untitled, 'user', 0, JSON.stringify({ text: ' Ship the\n v2  scan ' }))
+    say.run(
+      'msg_2',
+      v2.untitled,
+      'assistant',
+      1,
+      JSON.stringify({ content: [{ type: 'text', text: 'Done' }] })
+    )
+    const state = (value: object | string | null) => {
+      db.exec("DELETE FROM kv WHERE key='migration.v1-v2'")
+      const text = typeof value === 'string' ? value : JSON.stringify(value)
+      if (value) db.prepare("INSERT INTO kv VALUES ('migration.v1-v2',?,1,1)").run(text)
+    }
+    const both = [v2.legacyParent, v2.legacyFork, v2.topic, v2.topicNamedLikeFork]
+    const paths = {
+      claude: join(dir, 'claude'),
+      codex: join(dir, 'codex'),
+      opencode: sql,
+      cache: join(dir, 'c.db')
+    }
+    const scan = async () => {
+      const { sessions, errors } = await scanInventory(paths)
+      assert.deepEqual(errors, [])
+      return new Map(sessions.map((s) => [s.id, s]))
+    }
+
+    // The copy has reached the deleted session. Anything at or after its cursor is in session_v2 or gone.
+    state({ phase: 'sessions', cursor: v2.deleted })
+    let by = await scan()
+    assert.deepEqual(
+      [...by.keys()].sort(),
+      [v2.copied, v2.pending, v2.pendingAgent, v2.untitled, v2.fork, v2.agent, ...both].sort()
+    )
+    assert.deepEqual(
+      [by.get(v2.copied)?.title, by.get(v2.copied)?.updatedAt],
+      ['Renamed in opencode 2', 9000]
+    )
+    assert.equal(by.get(v2.pending)?.title, 'Not copied yet')
+    assert.equal(by.get(v2.pendingAgent)?.parent?.parent, v2.pending)
+    // opencode 2 leaves a new session untitled until its first exchange, so its first prompt names it.
+    assert.equal(by.get(v2.untitled)?.title, 'Ship the v2 scan')
+    assert.equal(by.get(v2.untitled)?.project, repo)
+    const fork = by.get(v2.fork)?.parent
+    assert.deepEqual(
+      [fork?.parent, fork?.kind, fork?.source, fork?.confidence],
+      [v2.copied, 'fork', 'fork_session_id', 'recorded']
+    )
+    assert.deepEqual([by.get(v2.agent)?.agent, by.get(v2.agent)?.parent?.parent], [true, v2.untitled])
+    // A fork opencode 1 made is still found by its title after the copy.
+    const legacy = by.get(v2.legacyFork)?.parent
+    assert.deepEqual(
+      [legacy?.parent, legacy?.kind, legacy?.source, legacy?.confidence],
+      [v2.legacyParent, 'fork', 'fork-title', 'candidate']
+    )
+    assert.equal(by.get(v2.topicNamedLikeFork)?.parent, undefined)
+    assert.deepEqual(
+      [v2.copied, v2.deleted, v2.pending, v2.untitled].map((id) => sessionRecorded(sql, id)),
+      [true, false, true, true]
+    )
+    // opencode 2 deletes only session_v2 rows, so a session the copy has not reached cannot be deleted yet.
+    assert.throws(() => sessionDescendants(sql, v2.pending), /has not finished copying this session/)
+    assert.deepEqual(sessionDescendants(sql, v2.untitled), [v2.agent])
+    // A fork is not a descendant: opencode session delete leaves it.
+    assert.deepEqual(sessionDescendants(sql, v2.copied), [])
+
+    // Once the copy completes, every opencode 1 row is stale.
+    state({ phase: 'completed' })
+    by = await scan()
+    assert.deepEqual([...by.keys()].sort(), [v2.copied, v2.untitled, v2.fork, v2.agent, ...both].sort())
+    assert.equal(sessionRecorded(sql, v2.pending), false)
+    assert.deepEqual(sessionDescendants(sql, v2.pending), [])
+
+    // An empty kv table means the copy has not started: no opencode 1 row counts as copied.
+    state(null)
+    by = await scan()
+    assert.equal(by.size, 11)
+    assert.equal(by.get(v2.copied)?.title, 'Renamed in opencode 2')
+
+    // opencode 2 starts the copy over from a record it cannot parse, so a stale row may return. The scan
+    // lists the rows in doubt with a warning, and Delete refuses a scope that includes one.
+    for (const value of ['{"phase":"sessions"', '{"phase":"sessions","cursor":5}', '{"phase":"done"}']) {
+      state(value)
+      const { sessions, errors } = await scanInventory(paths)
+      assert.equal(sessions.length, 11, value)
+      assert.match(errors.join('\n'), /record of copying opencode 1 sessions .* is not valid/, value)
+      assert.throws(() => sessionRecorded(sql, v2.deleted), /is not valid/)
+      assert.throws(() => sessionDescendants(sql, v2.deleted), /is not valid/)
+      assert.throws(() => sessionDescendants(sql, v2.pending), /is not valid/)
+      // Deleting a copied session would leave its opencode 1 row, which the record cannot call stale.
+      assert.throws(() => sessionDescendants(sql, v2.copied), /is not valid/)
+      // Sessions only in session_v2 do not depend on the record.
+      assert.equal(sessionRecorded(sql, v2.untitled), true)
+      assert.deepEqual(sessionDescendants(sql, v2.untitled), [v2.agent])
+    }
+
+    // Without a kv table there is no record to read, which is not the same as an empty one.
+    db.exec('DROP TABLE kv')
+    const missing = await scanInventory(paths)
+    assert.equal(missing.sessions.length, 11)
+    assert.match(missing.errors.join('\n'), /could not be read: Error: no such table: kv/)
+    assert.throws(() => sessionDescendants(sql, v2.deleted), /no such table: kv/)
+    assert.throws(() => sessionRecorded(sql, v2.deleted), /no such table: kv/)
+    assert.deepEqual(sessionDescendants(sql, v2.untitled), [v2.agent])
+    db.close()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('Running follows opencode processes that name a session, but not forks or other programs', () => {
   const proc = mkdtempSync(join(tmpdir(), 'sheshions-proc-'))
   try {
@@ -298,7 +465,7 @@ function fakeOpencode(
   cli: string,
   log: string,
   reply: string,
-  options: { refuse?: string; helper?: string; stubborn?: string; zombie?: string } = {}
+  options: { refuse?: string; helper?: string; stubborn?: string; zombie?: string; v2?: boolean } = {}
 ) {
   writeFileSync(
     cli,
@@ -308,7 +475,10 @@ const record = event => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify
 const args = process.argv.slice(2)
 if (args[0] === 'serve') {
   const env = process.env
-  const expected = 'Basic ' + Buffer.from(env.OPENCODE_SERVER_USERNAME + ':' + env.OPENCODE_SERVER_PASSWORD).toString('base64')
+  // opencode 2 serves its API under /api, wraps results in data and accepts only the username opencode.
+  const v2 = ${JSON.stringify(!!options.v2)}
+  const user = v2 ? 'opencode' : env.OPENCODE_SERVER_USERNAME
+  const expected = 'Basic ' + Buffer.from(user + ':' + env.OPENCODE_SERVER_PASSWORD).toString('base64')
   record({ serve: args, cwd: process.cwd(), secret: env.OPENCODE_SERVER_PASSWORD.length >= 24 })
   const helper = ${JSON.stringify(options.helper ?? '')}
   if (helper) {
@@ -324,12 +494,18 @@ if (args[0] === 'serve') {
         if (req.headers.authorization !== expected) return res.writeHead(401).end()
         const url = new URL(req.url, 'http://local')
         record([req.method, url.pathname, url.searchParams.get('directory'), JSON.parse(body || '{}')])
-        if (req.method + ' ' + url.pathname.replace(/ses_\\w+/g, ':id') === ${JSON.stringify(options.refuse ?? '')})
-          return res.writeHead(404).end(JSON.stringify({ name: 'NotFoundError', data: { message: 'Session not found' } }))
-        res.end(JSON.stringify({ id: ${JSON.stringify(reply)}, title: 'x' }))
+        const route = v2 ? url.pathname.replace(/^\\/api(?=\\/)/, '') : url.pathname
+        if (v2 && route === url.pathname) return res.writeHead(405).end('<!doctype html>')
+        if (req.method + ' ' + route.replace(/ses_\\w+/g, ':id') === ${JSON.stringify(options.refuse ?? '')})
+          return v2
+            ? res.writeHead(400).end(JSON.stringify({ _tag: 'InvalidRequestError', message: 'Session not found', kind: 'not_found' }))
+            : res.writeHead(404).end(JSON.stringify({ name: 'NotFoundError', data: { message: 'Session not found' } }))
+        const session = { id: ${JSON.stringify(reply)}, title: 'x' }
+        res.end(JSON.stringify(v2 ? { data: session } : session))
       })
     })
-    server.listen(0, '127.0.0.1', () => console.log('opencode server listening on http://127.0.0.1:' + server.address().port))
+    const banner = (v2 ? '' : 'opencode ') + 'server listening on http://127.0.0.1:'
+    server.listen(0, '127.0.0.1', () => console.log(banner + server.address().port))
   }
   process.on('SIGTERM', () => { record('closed'); process.exit(0) })
   const stubborn = ${JSON.stringify(options.stubborn ?? '')}
@@ -365,7 +541,7 @@ if (args[0] === 'serve') {
   )
 }
 
-test('opencode creates, names and forks the exact session on a private server before the TUI opens it', async () => {
+test('opencode 1 and 2 create, name and fork the exact session on a private server before the TUI opens it', async () => {
   const child = 'ses_d9a4da1caffeTzulZB2o9V6aG4'
   const parent = ids.root
   const requestId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
@@ -406,7 +582,9 @@ test('opencode creates, names and forks the exact session on a private server be
       }
     ]
   ]
-  for (const [outcome, c] of cases) {
+  const versions = [false, true].flatMap((v2) => cases.map(([label, c]) => [v2, label, c] as const))
+  for (const [v2, label, c] of versions) {
+    const outcome = (v2 ? 'opencode 2 ' : 'opencode 1 ') + label
     const dir = mkdtempSync(join(tmpdir(), 'sheshions-opencode-prepare '))
     const f = launcher(dir)
     try {
@@ -421,7 +599,7 @@ test('opencode creates, names and forks the exact session on a private server be
         title: c.name ?? 'opencode'
       }
       const log = join(dir, 'events.log')
-      fakeOpencode(target.cli, log, c.reply ?? child, { refuse: c.refuse })
+      fakeOpencode(target.cli, log, c.reply ?? child, { refuse: c.refuse, v2 })
       const token = f.store.newSession(target)
       // The first tab is titled before opencode chooses the ID.
       assert.match(terminalArgs(target, token, 'Ubuntu', '/n', '/s')[4], /cccccccc$/)
@@ -458,17 +636,23 @@ test('opencode creates, names and forks the exact session on a private server be
       const expected: unknown[] = [
         { serve: ['serve', '--hostname', '127.0.0.1', '--port', '0'], cwd: dir, secret: true }
       ]
+      const api = v2 ? '/api' : ''
+      // opencode 2 takes the new session's directory in the body.
+      const created = {
+        ...(c.name ? { title: name } : {}),
+        ...(v2 ? { location: { directory: dir } } : {})
+      }
       expected.push(
         c.fork
-          ? ['POST', '/session/' + parent + '/fork', dir, {}]
-          : ['POST', '/session', dir, c.name ? { title: name } : {}]
+          ? ['POST', api + '/session/' + parent + '/fork', dir, {}]
+          : ['POST', api + '/session', dir, created]
       )
-      if (c.fork && c.name) expected.push(['PATCH', '/session/' + child, dir, { title: name }])
+      if (c.fork && c.name) expected.push(['PATCH', api + '/session/' + child, dir, { title: name }])
       expected.push('closed')
       // The TUI names its session, which is how Running finds it.
       if (success) expected.push({ tui: ['--session', child], cwd: dir })
       assert.deepEqual(events, expected, outcome)
-      const bound = success || outcome === 'rename refused'
+      const bound = success || label === 'rename refused'
       assert.equal(f.store.newSessionStatus(requestId)?.sessionId, bound ? child : undefined, outcome)
       assert.equal(f.reports.filter((r) => r.event === 'bind').length, bound || c.refuseBind ? 1 : 0)
       assert.deepEqual(f.presence, success ? [child] : [])
@@ -718,9 +902,10 @@ async function request(app: ReturnType<typeof createServer>, path: string, data:
 // otherwise, its descendants.
 async function deletion(
   f: ReturnType<typeof fixture>,
-  options: { keepChildren?: boolean; cached?: boolean } = {}
+  options: { keepChildren?: boolean; cached?: boolean; table?: string } = {}
 ) {
   const cli = join(f.dir, 'opencode-delete')
+  const table = options.table ?? 'session'
   const calls = join(f.dir, 'delete-calls')
   writeFileSync(
     cli,
@@ -728,8 +913,8 @@ async function deletion(
 const id = process.argv[4]
 require('node:fs').appendFileSync(${JSON.stringify(calls)}, id + '\\n')
 const sql = ${JSON.stringify(!!options.keepChildren)}
-  ? 'DELETE FROM session WHERE id=?'
-  : 'WITH RECURSIVE t(id) AS (SELECT ? UNION SELECT s.id FROM session s JOIN t ON s.parent_id=t.id) DELETE FROM session WHERE id IN (SELECT id FROM t)'
+  ? 'DELETE FROM ${table} WHERE id=?'
+  : 'WITH RECURSIVE t(id) AS (SELECT ? UNION SELECT s.id FROM ${table} s JOIN t ON s.parent_id=t.id) DELETE FROM ${table} WHERE id IN (SELECT id FROM t)'
 new (require('node:sqlite').DatabaseSync)(${JSON.stringify(f.sql)}).prepare(sql).run(id)
 `,
     { mode: 0o700 }
@@ -815,6 +1000,110 @@ test('opencode deletion is refused when its subagents cannot be listed', async (
       d.store.db.close()
       f.close()
     }
+  }
+})
+
+test('opencode 2 deletion is refused before the CLI runs while a session’s opencode 1 row would remain', async () => {
+  const f = fixture()
+  const native = 'ses_d97000000001eeeeeeeeeeeeee'
+  const nativeAgent = 'ses_d95000000001gggggggggggggg'
+  const db = new DatabaseSync(f.sql)
+  upgrade(db)
+  // A session in both tables with no subagents, and two sessions only opencode 2 has.
+  const columns = 'id, project_id, parent_id, slug, directory, title, version, time_created, time_updated'
+  const copy = () =>
+    db
+      .prepare(`INSERT INTO session_v2 (${columns}) SELECT ${columns} FROM session WHERE id=?`)
+      .run(ids.prompt)
+  copy()
+  const add = db.prepare(`INSERT INTO session_v2 (${columns}) VALUES (?,'p1',?,'slug',?,?,'2.5.1',5000,5100)`)
+  add.run(native, null, f.repo, 'Native session')
+  add.run(nativeAgent, native, f.repo, 'Native subagent')
+  const record = (value: string | null) => {
+    db.exec("DELETE FROM kv WHERE key='migration.v1-v2'")
+    if (value !== null) db.prepare("INSERT INTO kv VALUES ('migration.v1-v2',?,1,1)").run(value)
+  }
+  const cursor = (id: string) => JSON.stringify({ phase: 'sessions', cursor: id })
+  record(null)
+  const d = await deletion(f, { table: 'session_v2' })
+  try {
+    // opencode 2 would delete only the session_v2 row. The confirmation could not call the opencode 1 row
+    // stale while the record is invalid, and would find it still due to be copied before the copy reaches it.
+    const cases: [string, string | null, RegExp][] = [
+      ['invalid record', '{"phase":"sessions","cursor":5}', /is not valid/],
+      ['copy not started', null, /has not finished copying this session/],
+      ['cursor not reached', cursor(ids.root), /has not finished copying this session/]
+    ]
+    for (const [label, value, error] of cases) {
+      record(value)
+      const refused = await d.remove(ids.prompt)
+      assert.deepEqual([refused.status, d.invoked()], [409, []], label)
+      assert.match(
+        refused.value.error,
+        /^Delete is blocked because the sessions it would remove could not be checked\./
+      )
+      assert.match(refused.value.error, error, label)
+      // The same session, once its copy is gone, could not be confirmed deleted.
+      db.prepare('DELETE FROM session_v2 WHERE id=?').run(ids.prompt)
+      if (value?.includes(':5')) assert.throws(() => sessionRecorded(f.sql, ids.prompt), error)
+      else assert.equal(sessionRecorded(f.sql, ids.prompt), true, label)
+      copy()
+    }
+    // Once the copy has passed it, the opencode 1 row is stale and the session deletes.
+    record(cursor(ids.prompt))
+    assert.equal((await d.remove(ids.prompt)).status, 200)
+    assert.deepEqual(d.invoked(), [ids.prompt])
+    const gone = async (id: string) => {
+      const opened = await d.post('/api/open', { provider: 'opencode', id })
+      assert.deepEqual([opened.status, d.launched], [404, []], id)
+    }
+    await gone(ids.prompt)
+    // A session only opencode 2 has deletes even while the record is invalid, along with its subagent.
+    record('{"phase":"sessions","cursor":5}')
+    assert.equal((await d.remove(native)).status, 200)
+    assert.deepEqual(d.invoked(), [ids.prompt, native])
+    await gone(nativeAgent)
+  } finally {
+    db.close()
+    d.store.db.close()
+    f.close()
+  }
+})
+
+test('opencode 2 deletion waits until the copy has reached every subagent', async () => {
+  const f = fixture()
+  const db = new DatabaseSync(f.sql)
+  upgrade(db)
+  // The copy runs newest ID first, so a subagent, newer than its parent, is copied after it.
+  const columns = 'id, project_id, parent_id, slug, directory, title, version, time_created, time_updated'
+  const copy = (id: string) =>
+    db.prepare(`INSERT INTO session_v2 (${columns}) SELECT ${columns} FROM session WHERE id=?`).run(id)
+  const cursor = (id: string) =>
+    db
+      .prepare("INSERT OR REPLACE INTO kv VALUES ('migration.v1-v2',?,1,1)")
+      .run(JSON.stringify({ phase: 'sessions', cursor: id }))
+  copy(ids.root)
+  cursor(ids.root)
+  const d = await deletion(f, { table: 'session_v2' })
+  try {
+    // opencode 2 would delete the parent and leave the subagent to be copied with a deleted parent.
+    const refused = await d.remove(ids.root)
+    assert.deepEqual([refused.status, d.invoked()], [409, []])
+    assert.match(refused.value.error, /has not finished copying this session and its subagents/)
+    // Once the copy has reached the subagent, deleting the parent removes both.
+    copy(ids.agent)
+    cursor(ids.agent)
+    assert.equal((await d.remove(ids.root)).status, 200)
+    assert.deepEqual(d.invoked(), [ids.root])
+    for (const id of [ids.root, ids.agent]) {
+      assert.equal(sessionRecorded(f.sql, id), false, id)
+      const opened = await d.post('/api/open', { provider: 'opencode', id })
+      assert.deepEqual([opened.status, d.launched], [404, []], id)
+    }
+  } finally {
+    db.close()
+    d.store.db.close()
+    f.close()
   }
 })
 
