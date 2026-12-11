@@ -136,8 +136,12 @@ function cliArgs(target: LaunchTarget) {
       return args
     }
     if (!target.sessionId) {
-      if (target.fork) throw Error(providerNames[target.provider] + ' did not reserve a child session.')
-      return target.provider === 'codex' ? ['-C', target.cwd] : []
+      // A bare opencode TUI would hold a session that Running and Delete cannot see.
+      if (target.fork || target.provider === 'opencode')
+        throw Error(
+          providerNames[target.provider] + ' did not reserve a ' + (target.fork ? 'child ' : '') + 'session.'
+        )
+      return ['-C', target.cwd]
     }
   }
   if (target.provider === 'claude') return ['--resume', target.transcriptPath ?? target.sessionId]
@@ -165,7 +169,7 @@ export async function runShim(socket: string, token: string, transport = send) {
     if (target.mode === 'new' && target.provider !== 'claude' && prepared(target) && !target.sessionId) {
       const what = target.provider === 'codex' ? 'Codex thread' : 'opencode session'
       const prepare = target.provider === 'codex' ? prepareThread : prepareSession
-      target.sessionId = await prepare(
+      const id = await prepare(
         target.cli,
         target.cwd,
         env,
@@ -175,12 +179,20 @@ export async function runShim(socket: string, token: string, transport = send) {
             throw Error('The dashboard could not reserve this ' + what + '.')
         }
       )
-      if (!(await report('ready')).granted)
-        throw Error('The ' + what + ' could not be opened. Check the dashboard.')
+      target.sessionId = id
+      // The child exists from here on, so each failure names it for recovery from the dashboard.
+      const kept = ' It was kept. Open, rename or delete it from the dashboard.'
+      const ready = await report('ready').catch((e: Error) => {
+        throw Error(
+          'The dashboard could not be reached to open the ' + what + ' ' + id + ' (' + e.message + ').' + kept
+        )
+      })
+      if (!ready.granted) throw Error('The ' + what + ' ' + id + ' could not be opened.' + kept)
     }
     child = spawn(target.cli, cliArgs(target), { cwd: target.cwd, stdio: 'inherit', env })
   } catch (error) {
-    await report('failed', { error: String(error) })
+    // The dashboard may be the reason for the failure. Its report must not replace this error.
+    await report('failed', { error: String(error) }).catch((e) => console.error('Failure report:', e.message))
     throw error
   }
   // Install both handlers before yielding. A CLI may fail or exit immediately.

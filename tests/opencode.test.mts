@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync
+} from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,14 +18,14 @@ import { duplexPair } from 'node:stream'
 import { text } from 'node:stream/consumers'
 import test from 'node:test'
 import { sessionApi } from '../server/api.ts'
-import { deleteLocalSession } from '../server/delete.ts'
-import { scanInventory } from '../server/inventory.ts'
+import { deleteLocalSession, deleteRevision } from '../server/delete.ts'
+import { Catalog, scanInventory } from '../server/inventory.ts'
 import { environmentForCli, runShim, targetForShim, terminalArgs } from '../server/launcher.ts'
 import type { NewTarget, Observation, ShimRequest, Target } from '../server/launches.ts'
 import { Launches } from '../server/launches.ts'
 import { bootId } from '../server/providers/claude/live.ts'
 import { runningSessions, sessionArgument } from '../server/providers/opencode/live.ts'
-import { opencodeDatabase } from '../server/providers/opencode/scan.ts'
+import { opencodeDatabase, sessionDescendants } from '../server/providers/opencode/scan.ts'
 import type { Session } from '../shared/model.ts'
 
 const ids = {
@@ -284,58 +293,16 @@ function launcher(dir: string) {
   return { store, reports, transport, presence }
 }
 
-test('a fresh opencode session opens the TUI in the selected directory', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'sheshions-opencode-new '))
-  const f = launcher(dir)
-  try {
-    const cli = join(dir, 'opencode')
-    writeFileSync(cli, '#!/bin/sh\npwd >> calls\nprintf "<%s>\\n" "$@" >> calls\n', { mode: 0o700 })
-    const requestId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
-    const target: NewTarget = {
-      mode: 'new',
-      provider: 'opencode',
-      cwd: dir,
-      cli,
-      title: 'opencode',
-      requestId
-    }
-    const token = f.store.newSession(target)
-    assert.match(terminalArgs(target, token, 'Ubuntu', '/n', '/s')[4], /cccccccc$/)
-    await runShim('', token, f.transport)
-    assert.equal(readFileSync(join(dir, 'calls'), 'utf8'), dir + '\n<>\n')
-    assert.equal(f.store.newSessionStatus(requestId)?.sessionId, undefined)
-    assert.deepEqual(f.presence, [])
-  } finally {
-    f.store.db.close()
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test('opencode names and forks the exact session on a private server before the TUI opens it', async () => {
-  const child = 'ses_d9a4da1caffeTzulZB2o9V6aG4'
-  const parent = ids.root
-  const requestId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
-  const name = 'Release café; "Q4"'
-  for (const outcome of ['named new', 'unnamed fork', 'named fork', 'parent returned', 'fork refused']) {
-    const dir = mkdtempSync(join(tmpdir(), 'sheshions-opencode-prepare '))
-    const f = launcher(dir)
-    try {
-      const fork = outcome !== 'named new'
-      const target: NewTarget = {
-        mode: 'new',
-        provider: 'opencode',
-        cwd: dir,
-        cli: join(dir, 'opencode'),
-        requestId,
-        name: outcome === 'unnamed fork' ? undefined : name,
-        fork: fork ? { parentId: parent } : undefined,
-        title: name
-      }
-      const log = join(dir, 'events.log')
-      const returned = outcome === 'parent returned' ? parent : child
-      writeFileSync(
-        target.cli,
-        `#!/usr/bin/env node
+// A stand-in for opencode serve and the TUI. It records each request and the TUI's arguments.
+function fakeOpencode(
+  cli: string,
+  log: string,
+  reply: string,
+  options: { refuse?: string; helper?: string; stubborn?: string; zombie?: string } = {}
+) {
+  writeFileSync(
+    cli,
+    `#!/usr/bin/env node
 const fs = require('node:fs')
 const record = event => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(event) + '\\n')
 const args = process.argv.slice(2)
@@ -343,32 +310,135 @@ if (args[0] === 'serve') {
   const env = process.env
   const expected = 'Basic ' + Buffer.from(env.OPENCODE_SERVER_USERNAME + ':' + env.OPENCODE_SERVER_PASSWORD).toString('base64')
   record({ serve: args, cwd: process.cwd(), secret: env.OPENCODE_SERVER_PASSWORD.length >= 24 })
-  const server = require('node:http').createServer((req, res) => {
-    let body = ''
-    req.on('data', c => { body += c }).on('end', () => {
-      if (req.headers.authorization !== expected) return res.writeHead(401).end()
-      const url = new URL(req.url, 'http://local')
-      record([req.method, url.pathname, url.searchParams.get('directory'), JSON.parse(body || '{}')])
-      if (url.pathname.endsWith('/fork') && ${JSON.stringify(outcome)} === 'fork refused')
-        return res.writeHead(404).end(JSON.stringify({ name: 'NotFoundError', data: { message: 'Session not found' } }))
-      res.end(JSON.stringify({ id: ${JSON.stringify(returned)}, title: 'x' }))
+  const helper = ${JSON.stringify(options.helper ?? '')}
+  if (helper) {
+    // A helper in its own session inherits the server's stdout and outlives the server.
+    const child = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { detached: true, stdio: ['ignore', 'inherit', 'ignore'] })
+    fs.writeFileSync(helper, String(child.pid))
+    child.unref()
+  }
+  const listen = () => {
+    const server = require('node:http').createServer((req, res) => {
+      let body = ''
+      req.on('data', c => { body += c }).on('end', () => {
+        if (req.headers.authorization !== expected) return res.writeHead(401).end()
+        const url = new URL(req.url, 'http://local')
+        record([req.method, url.pathname, url.searchParams.get('directory'), JSON.parse(body || '{}')])
+        if (req.method + ' ' + url.pathname.replace(/ses_\\w+/g, ':id') === ${JSON.stringify(options.refuse ?? '')})
+          return res.writeHead(404).end(JSON.stringify({ name: 'NotFoundError', data: { message: 'Session not found' } }))
+        res.end(JSON.stringify({ id: ${JSON.stringify(reply)}, title: 'x' }))
+      })
     })
-  })
-  server.listen(0, '127.0.0.1', () => console.log('opencode server listening on http://127.0.0.1:' + server.address().port))
+    server.listen(0, '127.0.0.1', () => console.log('opencode server listening on http://127.0.0.1:' + server.address().port))
+  }
   process.on('SIGTERM', () => { record('closed'); process.exit(0) })
+  const stubborn = ${JSON.stringify(options.stubborn ?? '')}
+  if (stubborn) {
+    // A helper in the server's process group ignores SIGTERM. The server starts once it is ready.
+    const code = "process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(process.argv[1], String(process.pid)); setInterval(() => {}, 1000)"
+    require('node:child_process').spawn(process.execPath, ['-e', code, stubborn], { stdio: 'ignore' }).unref()
+  }
+  const zombie = ${JSON.stringify(options.zombie ?? '')}
+  if (zombie) {
+    // A helper in the group exits, and its parent leaves the group without collecting it.
+    const parent = require('node:child_process').spawn('sh', ['-c', 'true & echo $! > "$1"; exec setsid sleep 30', 'sh', zombie], { stdio: 'ignore' })
+    fs.writeFileSync(zombie + '.parent', String(parent.pid))
+    parent.unref()
+  }
+  const waiting = [stubborn, zombie].filter(Boolean)
+  const ready = setInterval(() => { if (waiting.every(f => fs.existsSync(f))) { clearInterval(ready); listen() } }, 10)
 } else record({ tui: args, cwd: process.cwd() })
 `,
-        { mode: 0o700 }
-      )
+    { mode: 0o700 }
+  )
+}
+
+test('opencode creates, names and forks the exact session on a private server before the TUI opens it', async () => {
+  const child = 'ses_d9a4da1caffeTzulZB2o9V6aG4'
+  const parent = ids.root
+  const requestId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+  const name = 'Release café; "Q4"'
+  type Case = {
+    name?: string
+    fork?: boolean
+    reply?: string
+    refuse?: string
+    refuseBind?: boolean
+    error?: RegExp
+    kept?: boolean
+  }
+  const cases: [string, Case][] = [
+    ['unnamed new', {}],
+    ['named new', { name }],
+    ['unnamed fork', { fork: true }],
+    ['named fork', { name, fork: true }],
+    ['parent returned', { fork: true, reply: parent, error: /invalid session ID/ }],
+    ['fork refused', { fork: true, refuse: 'POST /session/:id/fork', error: /Session not found/ }],
+    [
+      'rename refused',
+      {
+        name,
+        fork: true,
+        refuse: 'PATCH /session/:id',
+        error: /^Naming the fork failed\..*Session not found/,
+        kept: true
+      }
+    ],
+    [
+      'bind refused',
+      {
+        name,
+        refuseBind: true,
+        error: /^Reserving the session failed\. The dashboard could not reserve/,
+        kept: true
+      }
+    ]
+  ]
+  for (const [outcome, c] of cases) {
+    const dir = mkdtempSync(join(tmpdir(), 'sheshions-opencode-prepare '))
+    const f = launcher(dir)
+    try {
+      const target: NewTarget = {
+        mode: 'new',
+        provider: 'opencode',
+        cwd: dir,
+        cli: join(dir, 'opencode'),
+        requestId,
+        name: c.name,
+        fork: c.fork ? { parentId: parent } : undefined,
+        title: c.name ?? 'opencode'
+      }
+      const log = join(dir, 'events.log')
+      fakeOpencode(target.cli, log, c.reply ?? child, { refuse: c.refuse })
       const token = f.store.newSession(target)
-      const launch = runShim('', token, f.transport)
-      const success = ['named new', 'unnamed fork', 'named fork'].includes(outcome)
+      // The first tab is titled before opencode chooses the ID.
+      assert.match(terminalArgs(target, token, 'Ubuntu', '/n', '/s')[4], /cccccccc$/)
+      const live: Target = { provider: 'opencode', sessionId: child, cwd: dir, cli: target.cli, title: 'x' }
+      let during: unknown[] = []
+      const transport: typeof f.transport = async (socket, req) => {
+        if (c.refuseBind && req.event === 'bind') {
+          f.reports.push(req)
+          return { granted: false, target: undefined }
+        }
+        const reply = await f.transport(socket, req)
+        if (req.event === 'started')
+          during = [
+            f.store.status(live).state,
+            f.store.request(live).reason,
+            f.store.deletionBlockReason(live)
+          ]
+        return reply
+      }
+      const launch = runShim('', token, transport)
+      const success = !c.error
       if (success) await launch
       else
-        await assert.rejects(
-          launch,
-          outcome === 'parent returned' ? /invalid session ID/ : /Session not found/
-        )
+        await assert.rejects(launch, (e: Error) => {
+          assert.match(e.message, c.error!)
+          const note = ' opencode kept the new ' + (c.fork ? 'fork ' : 'session ') + child + '.'
+          assert.equal(e.message.includes(note), !!c.kept, e.message)
+          return true
+        })
       const events = readFileSync(log, 'utf8')
         .trimEnd()
         .split('\n')
@@ -377,16 +447,175 @@ if (args[0] === 'serve') {
         { serve: ['serve', '--hostname', '127.0.0.1', '--port', '0'], cwd: dir, secret: true }
       ]
       expected.push(
-        fork ? ['POST', '/session/' + parent + '/fork', dir, {}] : ['POST', '/session', dir, { title: name }]
+        c.fork
+          ? ['POST', '/session/' + parent + '/fork', dir, {}]
+          : ['POST', '/session', dir, c.name ? { title: name } : {}]
       )
-      if (outcome === 'named fork') expected.push(['PATCH', '/session/' + child, dir, { title: name }])
+      if (c.fork && c.name) expected.push(['PATCH', '/session/' + child, dir, { title: name }])
       expected.push('closed')
+      // The TUI names its session, which is how Running finds it.
       if (success) expected.push({ tui: ['--session', child], cwd: dir })
-      assert.deepEqual(events, expected)
-      assert.equal(f.store.newSessionStatus(requestId)?.sessionId, success ? child : undefined)
-      assert.equal(f.reports.filter((r) => r.event === 'bind').length, success ? 1 : 0)
+      assert.deepEqual(events, expected, outcome)
+      const bound = success || outcome === 'rename refused'
+      assert.equal(f.store.newSessionStatus(requestId)?.sessionId, bound ? child : undefined, outcome)
+      assert.equal(f.reports.filter((r) => r.event === 'bind').length, bound || c.refuseBind ? 1 : 0)
       assert.deepEqual(f.presence, success ? [child] : [])
+      // While the tab is open, the exact session is held against Open and Delete.
+      assert.deepEqual(
+        during,
+        success
+          ? [
+              'started',
+              'opencode is already open',
+              'This session has an active launch reservation. Finish the launch or close the session first.'
+            ]
+          : [],
+        outcome
+      )
       await assert.rejects(runShim('', token, f.transport), /refused/)
+    } finally {
+      f.store.db.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+})
+
+test('opencode preparation does not wait for a helper that keeps the server’s output open', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sheshions-opencode-helper '))
+  const f = launcher(dir)
+  const helper = join(dir, 'helper.pid')
+  try {
+    const target: NewTarget = {
+      mode: 'new',
+      provider: 'opencode',
+      cwd: dir,
+      cli: join(dir, 'opencode'),
+      requestId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+      title: 'opencode'
+    }
+    fakeOpencode(target.cli, join(dir, 'events.log'), ids.fork, { helper })
+    const started = Date.now()
+    await runShim('', f.store.newSession(target), f.transport)
+    assert.ok(Date.now() - started < 4000, 'Preparation waited for the helper.')
+    assert.equal(f.store.newSessionStatus(target.requestId)?.sessionId, ids.fork)
+  } finally {
+    try {
+      process.kill(Number(readFileSync(helper, 'utf8')), 'SIGKILL')
+    } catch {
+      /* the helper never started or already exited */
+    }
+    f.store.db.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('opencode preparation stops a server helper that ignores SIGTERM', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sheshions-opencode-stubborn '))
+  const f = launcher(dir)
+  const stubborn = join(dir, 'stubborn.pid')
+  try {
+    const target: NewTarget = {
+      mode: 'new',
+      provider: 'opencode',
+      cwd: dir,
+      cli: join(dir, 'opencode'),
+      requestId: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+      title: 'opencode'
+    }
+    fakeOpencode(target.cli, join(dir, 'events.log'), ids.fork, { stubborn })
+    await runShim('', f.store.newSession(target), f.transport)
+    const pid = Number(readFileSync(stubborn, 'utf8'))
+    assert.ok(pid > 0)
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, 'The helper outlived preparation.')
+  } finally {
+    try {
+      process.kill(Number(readFileSync(stubborn, 'utf8')), 'SIGKILL')
+    } catch {
+      /* the helper never started or already exited */
+    }
+    f.store.db.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('opencode preparation does not wait for an exited helper its parent has not collected', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sheshions-opencode-zombie '))
+  const f = launcher(dir)
+  const zombie = join(dir, 'zombie.pid')
+  try {
+    const target: NewTarget = {
+      mode: 'new',
+      provider: 'opencode',
+      cwd: dir,
+      cli: join(dir, 'opencode'),
+      requestId: '99999999-9999-4999-8999-999999999999',
+      title: 'opencode'
+    }
+    fakeOpencode(target.cli, join(dir, 'events.log'), ids.fork, { zombie })
+    const started = Date.now()
+    await runShim('', f.store.newSession(target), f.transport)
+    assert.ok(Date.now() - started < 4000, 'Preparation waited for the exited helper.')
+    // The helper is still uncollected, so this run exercised the zombie case.
+    const stat = readFileSync(join('/proc', readFileSync(zombie, 'utf8').trim(), 'stat'), 'utf8')
+    assert.equal(stat.slice(stat.lastIndexOf(')') + 2)[0], 'Z')
+  } finally {
+    try {
+      process.kill(Number(readFileSync(zombie + '.parent', 'utf8')), 'SIGKILL')
+    } catch {
+      /* the parent never started or already exited */
+    }
+    f.store.db.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('opencode launch failures after creation name the kept session, even without the dashboard', async () => {
+  const child = ids.fork
+  type Fault = 'refuse' | 'unreachable'
+  const cases: [string, Partial<Record<ShimRequest['event'], Fault>>, RegExp][] = [
+    [
+      'bind unreachable',
+      { bind: 'unreachable', failed: 'unreachable' },
+      /^Reserving the session failed\. connect ECONNREFUSED .* opencode kept the new session ses_\w+\./
+    ],
+    [
+      'ready refused',
+      { ready: 'refuse' },
+      /^The opencode session ses_\w+ could not be opened\. It was kept\./
+    ],
+    [
+      'ready unreachable',
+      { ready: 'unreachable', failed: 'unreachable' },
+      /^The dashboard could not be reached to open the opencode session ses_\w+ \(connect ECONNREFUSED .*\)\. It was kept\./
+    ]
+  ]
+  for (const [outcome, faults, error] of cases) {
+    const dir = mkdtempSync(join(tmpdir(), 'sheshions-opencode-handoff '))
+    const f = launcher(dir)
+    try {
+      const target: NewTarget = {
+        mode: 'new',
+        provider: 'opencode',
+        cwd: dir,
+        cli: join(dir, 'opencode'),
+        requestId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+        title: 'opencode'
+      }
+      fakeOpencode(target.cli, join(dir, 'events.log'), child)
+      const transport: typeof f.transport = async (socket, req) => {
+        const fault = faults[req.event]
+        if (fault === 'unreachable') throw Error('connect ECONNREFUSED ' + socket)
+        if (fault === 'refuse') return { granted: false, target: undefined }
+        return f.transport(socket, req)
+      }
+      await assert.rejects(
+        runShim('/run/sheshions.sock', f.store.newSession(target), transport),
+        (e: Error) => {
+          assert.match(e.message, error, outcome)
+          assert.ok(e.message.includes(child), outcome)
+          return true
+        }
+      )
     } finally {
       f.store.db.close()
       rmSync(dir, { recursive: true, force: true })
@@ -430,8 +659,155 @@ if (!${keep}) new (require('node:sqlite').DatabaseSync)(${JSON.stringify(f.sql)}
   }
 })
 
+test('opencode deletion covers every subagent descendant but not forks', () => {
+  const f = fixture()
+  try {
+    const grandchild = 'ses_d9a4da1a6ffeGrandchildAb01'
+    const db = new DatabaseSync(f.sql)
+    db.prepare('INSERT INTO session VALUES (?,?,NULL,?,?,?,?,?,?,?,?,NULL)').run(
+      grandchild,
+      'p1',
+      ids.agent,
+      'slug',
+      f.repo,
+      '',
+      'Child session - 2026-12-11T15:30:00.000Z',
+      '1.19.6',
+      3100,
+      3200
+    )
+    db.close()
+    assert.deepEqual(sessionDescendants(f.sql, ids.root).sort(), [ids.agent, grandchild].sort())
+    assert.deepEqual(sessionDescendants(f.sql, ids.agent), [grandchild])
+    assert.deepEqual(sessionDescendants(f.sql, ids.fork), [])
+    assert.throws(() => sessionDescendants(join(f.dir, 'missing.db'), ids.root), /database is missing/)
+  } finally {
+    f.close()
+  }
+})
+
+const dashboardHost = '127.0.0.1:4381'
+async function request(app: ReturnType<typeof createServer>, path: string, data: unknown) {
+  const raw = JSON.stringify(data)
+  const [client, peer] = duplexPair()
+  app.emit('connection', peer)
+  const result = text(client)
+  client.write(
+    `POST ${path} HTTP/1.0\r\nHost: ${dashboardHost}\r\nOrigin: http://${dashboardHost}\r\nX-Sheshions: 1\r\nContent-Length: ${Buffer.byteLength(raw)}\r\n\r\n${raw}`
+  )
+  const response = await result
+  return {
+    status: Number(response.split(' ')[1]),
+    value: JSON.parse(response.slice(response.indexOf('\r\n\r\n') + 4))
+  }
+}
+
+// The dashboard's own catalog and API, with an opencode CLI that removes the session and, unless told
+// otherwise, its descendants.
+async function deletion(
+  f: ReturnType<typeof fixture>,
+  options: { keepChildren?: boolean; cached?: boolean } = {}
+) {
+  const cli = join(f.dir, 'opencode-delete')
+  const calls = join(f.dir, 'delete-calls')
+  writeFileSync(
+    cli,
+    `#!/usr/bin/env node
+const id = process.argv[4]
+require('node:fs').appendFileSync(${JSON.stringify(calls)}, id + '\\n')
+const sql = ${JSON.stringify(!!options.keepChildren)}
+  ? 'DELETE FROM session WHERE id=?'
+  : 'WITH RECURSIVE t(id) AS (SELECT ? UNION SELECT s.id FROM session s JOIN t ON s.parent_id=t.id) DELETE FROM session WHERE id IN (SELECT id FROM t)'
+new (require('node:sqlite').DatabaseSync)(${JSON.stringify(f.sql)}).prepare(sql).run(id)
+`,
+    { mode: 0o700 }
+  )
+  const catalog = new Catalog(f.paths)
+  const snapshot = await catalog.refresh()
+  // Keep serving the first scan, as if the database changed after the dashboard read it.
+  if (options.cached) catalog.refresh = async () => snapshot
+  const launched: string[] = []
+  const { store } = guards(() => 'absent')
+  const app = createServer(
+    sessionApi({
+      host: dashboardHost,
+      launches: store,
+      canLaunch: true,
+      canRename: true,
+      canDelete: true,
+      catalog,
+      cli: () => cli,
+      launch(t) {
+        launched.push(t.sessionId ?? '')
+      }
+    })
+  )
+  const post = (path: string, data: unknown) => request(app, path, data)
+  return {
+    post,
+    launched,
+    store,
+    remove(id: string) {
+      const revision = deleteRevision(catalog.find('opencode', id)!)
+      return post('/api/delete', { provider: 'opencode', id, confirm: true, revision })
+    },
+    invoked: () => (existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n') : [])
+  }
+}
+
+test('opencode deletion drops the subagents it removed and keeps any it left behind', async () => {
+  for (const keepChildren of [false, true]) {
+    const f = fixture()
+    const d = await deletion(f, { keepChildren })
+    try {
+      assert.equal((await d.remove(ids.root)).status, 200)
+      assert.deepEqual(d.invoked(), [ids.root])
+      // Another tab opens the subagent before the list refreshes.
+      const opened = await d.post('/api/open', { provider: 'opencode', id: ids.agent })
+      if (keepChildren) assert.deepEqual([opened.status, d.launched], [200, [ids.agent]])
+      else
+        assert.deepEqual(
+          [opened.status, opened.value.error, d.launched],
+          [404, 'Session unavailable. Refresh the list.', []]
+        )
+      // A session without subagents still deletes.
+      assert.equal((await d.remove(ids.fork)).status, 200)
+      assert.deepEqual(d.invoked(), [ids.root, ids.fork])
+    } finally {
+      d.store.db.close()
+      f.close()
+    }
+  }
+})
+
+test('opencode deletion is refused when its subagents cannot be listed', async () => {
+  const cases: [string, RegExp][] = [
+    ['missing column', /could not be checked\. The opencode session table has no parent_id column\./],
+    ['missing database', /could not be checked\. The opencode database is missing: /]
+  ]
+  for (const [failure, error] of cases) {
+    const f = fixture()
+    if (failure === 'missing column') {
+      const db = new DatabaseSync(f.sql)
+      db.exec('ALTER TABLE session DROP COLUMN parent_id')
+      db.close()
+    }
+    const d = await deletion(f, { cached: failure === 'missing database' })
+    try {
+      if (failure === 'missing database') rmSync(f.sql)
+      const refused = await d.remove(ids.fork)
+      assert.equal(refused.status, 409, failure)
+      assert.match(refused.value.error, error)
+      assert.deepEqual(d.invoked(), [], failure)
+    } finally {
+      d.store.db.close()
+      f.close()
+    }
+  }
+})
+
 test('the API accepts opencode IDs only for opencode sessions and launches its CLI', async () => {
-  const host = '127.0.0.1:4381'
+  const host = dashboardHost
   const row: Session = {
     provider: 'opencode',
     id: ids.root,
@@ -446,7 +822,10 @@ test('the API accepts opencode IDs only for opencode sessions and launches its C
   }
   const launched: string[] = []
   const deleted: [string, string | undefined][] = []
-  const { store } = guards(() => 'absent')
+  const running = new Set<string>()
+  let children: string[] | Error = []
+  let gate: Promise<void> | undefined
+  const { store } = guards((id) => (running.has(id) ? 'running' : 'absent'))
   const app = createServer(
     sessionApi({
       host,
@@ -460,8 +839,13 @@ test('the API accepts opencode IDs only for opencode sessions and launches its C
         projectFor: (d) => d,
         rememberDirectory() {},
         setAlias() {},
+        deletedWith(s) {
+          if (children instanceof Error) throw children
+          return s.id === ids.root ? children : []
+        },
         async deleteSession(s, cli) {
           deleted.push([s.id, cli])
+          await gate
         }
       },
       cli: (name) => '/usr/bin/' + name,
@@ -470,20 +854,7 @@ test('the API accepts opencode IDs only for opencode sessions and launches its C
       }
     })
   )
-  async function post(path: string, data: unknown) {
-    const raw = JSON.stringify(data)
-    const [client, peer] = duplexPair()
-    app.emit('connection', peer)
-    const result = text(client)
-    client.write(
-      `POST ${path} HTTP/1.0\r\nHost: ${host}\r\nOrigin: http://${host}\r\nX-Sheshions: 1\r\nContent-Length: ${Buffer.byteLength(raw)}\r\n\r\n${raw}`
-    )
-    const response = await result
-    return {
-      status: Number(response.split(' ')[1]),
-      value: JSON.parse(response.slice(response.indexOf('\r\n\r\n') + 4))
-    }
-  }
+  const post = (path: string, data: unknown) => request(app, path, data)
   try {
     assert.equal((await post('/api/open', { provider: 'opencode', id: ids.root })).status, 200)
     assert.equal((await post('/api/open', { provider: 'claude', id: ids.root })).status, 400)
@@ -514,8 +885,29 @@ test('the API accepts opencode IDs only for opencode sessions and launches its C
     )
     const revision = tree.sessions[0].deleteRevision
     store.db.exec("UPDATE launches SET record=json_set(record, '$.state', 'ended')")
-    const removed = await post('/api/delete', { provider: 'opencode', id: ids.root, confirm: true, revision })
-    assert.equal(removed.status, 200)
+    const removal = { provider: 'opencode', id: ids.root, confirm: true, revision }
+    // opencode deletes the subagents too, so an open one blocks its parent's deletion.
+    children = [ids.agent]
+    running.add(ids.agent)
+    const held = await post('/api/delete', removal)
+    assert.equal(held.status, 409)
+    assert.equal(held.value.error, 'Subagent session ' + ids.agent + ' is in use. opencode is already open')
+    children = Error('database is locked')
+    assert.match((await post('/api/delete', removal)).value.error, /could not be checked/)
+    assert.deepEqual(deleted, [])
+    children = [ids.agent]
+    running.delete(ids.agent)
+    let release = () => {}
+    gate = new Promise((done) => {
+      release = done
+    })
+    const removing = post('/api/delete', removal)
+    while (!deleted.length) await new Promise((done) => setTimeout(done, 5))
+    // The subagent cannot open while its parent's deletion runs.
+    const opening = await post('/api/open', { provider: 'opencode', id: ids.agent })
+    assert.deepEqual([opening.status, opening.value.error], [409, 'Deletion of this session is in progress.'])
+    release()
+    assert.equal((await removing).status, 200)
     assert.deepEqual(deleted, [[ids.root, '/usr/bin/opencode']])
   } finally {
     store.db.close()

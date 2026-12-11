@@ -10,7 +10,7 @@ import { loadDirectories, storeDirectory } from './directories.ts'
 import { loadForkParents, resolveLineage } from './forest.ts'
 import { scanClaude } from './providers/claude/scan.ts'
 import { scanCodex } from './providers/codex/db.ts'
-import { scanOpencode } from './providers/opencode/scan.ts'
+import { scanOpencode, sessionDescendants, sessionRecorded } from './providers/opencode/scan.ts'
 
 // opencode is the path of its SQLite database.
 export type ScanPaths = {
@@ -168,13 +168,28 @@ export class Catalog {
   projectFor(directory: string) {
     return projectRoot(directory).root
   }
-  async deleteSession(session: Session, cli?: string) {
+  // Other sessions the provider removes along with this one.
+  deletedWith(session: Session): string[] {
+    if (session.provider !== 'opencode') return []
+    if (!this.paths.opencode) throw Error('The opencode database is unavailable.')
+    return sessionDescendants(this.paths.opencode, session.id)
+  }
+  async deleteSession(session: Session, cli?: string, alongWith: string[] = []) {
     await deleteLocalSession(session, this.paths, cli)
-    // An older scan may already be in flight. Evict its stale row before allowing another action.
+    // opencode confirms only the selected session. A descendant it left behind stays listed.
+    const gone = new Set([session.id])
+    for (const id of alongWith) {
+      try {
+        if (this.paths.opencode && !sessionRecorded(this.paths.opencode, id)) gone.add(id)
+      } catch {
+        /* the next scan shows whether it remains */
+      }
+    }
+    // An older scan may already be in flight. Evict its stale rows before allowing another action.
     await this.pending?.catch(() => {})
     if (this.last)
       this.last.sessions = this.last.sessions.filter(
-        (s) => s.provider !== session.provider || s.id !== session.id
+        (s) => s.provider !== session.provider || !gone.has(s.id)
       )
   }
   setAlias(session: Session, alias: string) {

@@ -41,6 +41,29 @@ export function sessionRecorded(database: string, id: string) {
   }
 }
 
+// opencode session delete also removes every parent_id descendant of the session. Deletion must know
+// that scope, so a database or schema this cannot read is an error rather than an empty list.
+export function sessionDescendants(database: string, id: string): string[] {
+  if (!existsSync(database)) throw Error('The opencode database is missing: ' + database)
+  const db = new DatabaseSync(database, { readOnly: true })
+  try {
+    db.exec('PRAGMA busy_timeout=2000')
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('session') WHERE name='parent_id'").get())
+      throw Error('The opencode session table has no parent_id column.')
+    return db
+      .prepare(
+        `WITH RECURSIVE tree(id) AS (SELECT id FROM session WHERE parent_id=?
+          UNION SELECT s.id FROM session s JOIN tree t ON s.parent_id=t.id)
+        SELECT id FROM tree WHERE id<>?`
+      )
+      .all(id, id)
+      .map((row) => String(row.id))
+      .filter((child) => opencodeId.test(child))
+  } finally {
+    db.close()
+  }
+}
+
 export async function scanOpencode(database: string, errors: string[]): Promise<DiscoveredSession[]> {
   if (!existsSync(database)) return []
   const db = new DatabaseSync(database, { readOnly: true })

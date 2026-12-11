@@ -30,9 +30,11 @@ export type NewTarget = Destination & {
     | { provider: 'opencode'; sessionId?: string }
   )
 export type LaunchTarget = Target | NewTarget
-// Codex and opencode create a named session or fork in the shim before the interactive CLI opens it.
+// The shim creates a Codex thread when it is named or forked, and every opencode session, before the
+// interactive CLI opens it. opencode keeps no lock, so its TUI must name the session for Running to see it.
 export function prepared(target: LaunchTarget) {
-  return target.mode === 'new' && target.provider !== 'claude' && !!(target.name || target.fork)
+  if (target.mode !== 'new' || target.provider === 'claude') return false
+  return target.provider === 'opencode' || !!(target.name || target.fork)
 }
 export type Action = 'open' | 'retry' | 'release'
 type State = 'pending' | 'claimed' | 'started' | 'uncertain' | 'ended' | 'superseded'

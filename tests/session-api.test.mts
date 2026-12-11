@@ -59,6 +59,7 @@ function setup(
       canRename,
       canDelete: canRename,
       catalog: {
+        deletedWith: () => [],
         async deleteSession(session) {
           await onDelete?.(session)
           rows.splice(rows.indexOf(session), 1)

@@ -12,7 +12,7 @@ import type { Action, Launches, LaunchTarget, NewTarget, Target } from './launch
 type Services = {
   catalog: Pick<
     Catalog,
-    'refresh' | 'find' | 'projectFor' | 'rememberDirectory' | 'setAlias' | 'deleteSession'
+    'refresh' | 'find' | 'projectFor' | 'rememberDirectory' | 'setAlias' | 'deleteSession' | 'deletedWith'
   >
   launches: Launches
   canLaunch: boolean
@@ -157,14 +157,34 @@ export function sessionApi(services: Services) {
           return json(res, 409, { error: 'The session changed. Review it and confirm deletion again.' })
         const blocked = launches.deletionBlockReason(identity(session))
         if (blocked) return json(res, 409, { error: blocked })
-        deleting.add(key)
+        // opencode also deletes the session's subagents, including hidden ones, so each must be idle too.
+        let children: string[]
         try {
+          children = catalog.deletedWith(session)
+        } catch (e) {
+          return json(res, 409, {
+            error:
+              'Delete is blocked because the subagent sessions could not be checked. ' +
+              (e instanceof Error ? e.message : String(e))
+          })
+        }
+        const keys = [key, ...children.map((id) => session.provider + '/' + id)]
+        if (keys.some((k) => deleting.has(k))) return json(res, 409, inProgress)
+        for (const id of children) {
+          const reason = launches.deletionBlockReason({ ...identity(session), sessionId: id })
+          if (reason) return json(res, 409, { error: 'Subagent session ' + id + ' is in use. ' + reason })
+        }
+        // Hold every affected session, so none can open between these checks and the deletion.
+        for (const k of keys) deleting.add(k)
+        try {
+          // The catalog drops the deleted rows before their locks are released.
           await catalog.deleteSession(
             session,
-            session.provider === 'claude' ? undefined : services.cli(session.provider)
+            session.provider === 'claude' ? undefined : services.cli(session.provider),
+            children
           )
         } finally {
-          deleting.delete(key)
+          for (const k of keys) deleting.delete(k)
         }
         return json(res, 200, { deleted: true })
       }
