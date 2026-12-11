@@ -340,13 +340,25 @@ if (args[0] === 'serve') {
   }
   const zombie = ${JSON.stringify(options.zombie ?? '')}
   if (zombie) {
-    // A helper in the group exits, and its parent leaves the group without collecting it.
-    const parent = require('node:child_process').spawn('sh', ['-c', 'true & echo $! > "$1"; exec setsid sleep 30', 'sh', zombie], { stdio: 'ignore' })
+    // A helper in the group exits, and its parent leaves the group without collecting it. The helper
+    // exits only once its parent has become sleep, which never collects children, so no shell reaps it.
+    const script = '( while [ "$(cat /proc/$$/comm)" != sleep ]; do sleep 0.01; done ) & echo $! > "$1"; exec setsid sleep 30'
+    const parent = require('node:child_process').spawn('sh', ['-c', script, 'sh', zombie], { stdio: 'ignore' })
     fs.writeFileSync(zombie + '.parent', String(parent.pid))
     parent.unref()
   }
-  const waiting = [stubborn, zombie].filter(Boolean)
-  const ready = setInterval(() => { if (waiting.every(f => fs.existsSync(f))) { clearInterval(ready); listen() } }, 10)
+  const exited = () => {
+    try {
+      const stat = fs.readFileSync('/proc/' + fs.readFileSync(zombie, 'utf8').trim() + '/stat', 'utf8')
+      return stat.slice(stat.lastIndexOf(')') + 2)[0] === 'Z'
+    } catch {
+      return false
+    }
+  }
+  // Start once each helper is in place: the stubborn one ignoring SIGTERM, the other already exited.
+  const ready = setInterval(() => {
+    if ((!stubborn || fs.existsSync(stubborn)) && (!zombie || exited())) { clearInterval(ready); listen() }
+  }, 10)
 } else record({ tui: args, cwd: process.cwd() })
 `,
     { mode: 0o700 }
