@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { statSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
@@ -146,11 +146,13 @@ export class Catalog {
   private last?: Inventory
   private pending?: Promise<Inventory>
   private paths: ScanPaths
-  constructor(paths: ScanPaths) {
+  private scan: (paths: ScanPaths) => Promise<Inventory>
+  constructor(paths: ScanPaths, scan = scanInWorker) {
     this.paths = paths
+    this.scan = scan
   }
   refresh() {
-    this.pending ??= scanInWorker(this.paths)
+    this.pending ??= this.scan(this.paths)
       .then((snapshot) => {
         if (this.paths.state) loadAliases(this.paths.state, snapshot.sessions)
         this.last = snapshot
@@ -174,23 +176,39 @@ export class Catalog {
     if (!this.paths.opencode) throw Error('The opencode database is unavailable.')
     return sessionDescendants(this.paths.opencode, session.id)
   }
+  // Settles every affected row before the caller releases its locks, then reports the provider's own error.
   async deleteSession(session: Session, cli?: string, alongWith: string[] = []) {
-    await deleteLocalSession(session, this.paths, cli)
-    // opencode confirms only the selected session. A descendant it left behind stays listed.
-    const gone = new Set([session.id])
-    for (const id of alongWith) {
-      try {
-        if (this.paths.opencode && !sessionRecorded(this.paths.opencode, id)) gone.add(id)
-      } catch {
-        /* the next scan shows whether it remains */
-      }
+    let failure: { error: unknown } | undefined
+    try {
+      await deleteLocalSession(session, this.paths, cli)
+    } catch (error) {
+      failure = { error }
     }
+    // The provider can remove some of these sessions and still fail, so check each one either way. Drop each
+    // one that is gone or unconfirmed, so no action reaches it until a later scan lists it again. One
+    // confirmed to remain, such as a descendant opencode left behind, stays listed.
+    const gone = new Set<string>()
+    for (const id of [session.id, ...alongWith])
+      if ((id === session.id && !failure) || !this.remains(session, id)) gone.add(id)
     // An older scan may already be in flight. Evict its stale rows before allowing another action.
     await this.pending?.catch(() => {})
     if (this.last)
       this.last.sessions = this.last.sessions.filter(
         (s) => s.provider !== session.provider || !gone.has(s.id)
       )
+    if (failure) throw failure.error
+  }
+  // Whether a session a deletion covered certainly remains. Only opencode can remove more than the selected
+  // session. A failed check, or a Codex thread after a failed delete, counts as unconfirmed.
+  private remains(session: Session, id: string) {
+    try {
+      if (session.provider === 'opencode')
+        return !!this.paths.opencode && sessionRecorded(this.paths.opencode, id)
+      if (session.provider === 'claude') return !!session.transcriptPath && existsSync(session.transcriptPath)
+    } catch {
+      /* unconfirmed */
+    }
+    return false
   }
   setAlias(session: Session, alias: string) {
     if (!this.paths.state) throw Error('Alias storage is unavailable.')

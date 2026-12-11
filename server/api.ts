@@ -177,7 +177,7 @@ export function sessionApi(services: Services) {
         // Hold every affected session, so none can open between these checks and the deletion.
         for (const k of keys) deleting.add(k)
         try {
-          // The catalog drops the deleted rows before their locks are released.
+          // The catalog settles every affected row, even after a provider failure, before the locks are released.
           await catalog.deleteSession(
             session,
             session.provider === 'claude' ? undefined : services.cli(session.provider),
