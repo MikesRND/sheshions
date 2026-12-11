@@ -293,7 +293,8 @@ test('opencode 2 lists session_v2 with the opencode 1 sessions it has not copied
       [v2.copied, v2.deleted, v2.pending, v2.untitled].map((id) => sessionRecorded(sql, id)),
       [true, false, true, true]
     )
-    assert.deepEqual(sessionDescendants(sql, v2.pending), [v2.pendingAgent])
+    // opencode 2 deletes only session_v2 rows, so a session the copy has not reached cannot be deleted yet.
+    assert.throws(() => sessionDescendants(sql, v2.pending), /has not finished copying this session/)
     assert.deepEqual(sessionDescendants(sql, v2.untitled), [v2.agent])
     // A fork is not a descendant: opencode session delete leaves it.
     assert.deepEqual(sessionDescendants(sql, v2.copied), [])
@@ -1030,8 +1031,8 @@ test('opencode 2 deletion is refused before the CLI runs while a session’s ope
     // stale while the record is invalid, and would find it still due to be copied before the copy reaches it.
     const cases: [string, string | null, RegExp][] = [
       ['invalid record', '{"phase":"sessions","cursor":5}', /is not valid/],
-      ['copy not started', null, /has not yet copied this session/],
-      ['cursor not reached', cursor(ids.root), /has not yet copied this session/]
+      ['copy not started', null, /has not finished copying this session/],
+      ['cursor not reached', cursor(ids.root), /has not finished copying this session/]
     ]
     for (const [label, value, error] of cases) {
       record(value)
@@ -1062,6 +1063,43 @@ test('opencode 2 deletion is refused before the CLI runs while a session’s ope
     assert.equal((await d.remove(native)).status, 200)
     assert.deepEqual(d.invoked(), [ids.prompt, native])
     await gone(nativeAgent)
+  } finally {
+    db.close()
+    d.store.db.close()
+    f.close()
+  }
+})
+
+test('opencode 2 deletion waits until the copy has reached every subagent', async () => {
+  const f = fixture()
+  const db = new DatabaseSync(f.sql)
+  upgrade(db)
+  // The copy runs newest ID first, so a subagent, newer than its parent, is copied after it.
+  const columns = 'id, project_id, parent_id, slug, directory, title, version, time_created, time_updated'
+  const copy = (id: string) =>
+    db.prepare(`INSERT INTO session_v2 (${columns}) SELECT ${columns} FROM session WHERE id=?`).run(id)
+  const cursor = (id: string) =>
+    db
+      .prepare("INSERT OR REPLACE INTO kv VALUES ('migration.v1-v2',?,1,1)")
+      .run(JSON.stringify({ phase: 'sessions', cursor: id }))
+  copy(ids.root)
+  cursor(ids.root)
+  const d = await deletion(f, { table: 'session_v2' })
+  try {
+    // opencode 2 would delete the parent and leave the subagent to be copied with a deleted parent.
+    const refused = await d.remove(ids.root)
+    assert.deepEqual([refused.status, d.invoked()], [409, []])
+    assert.match(refused.value.error, /has not finished copying this session and its subagents/)
+    // Once the copy has reached the subagent, deleting the parent removes both.
+    copy(ids.agent)
+    cursor(ids.agent)
+    assert.equal((await d.remove(ids.root)).status, 200)
+    assert.deepEqual(d.invoked(), [ids.root])
+    for (const id of [ids.root, ids.agent]) {
+      assert.equal(sessionRecorded(f.sql, id), false, id)
+      const opened = await d.post('/api/open', { provider: 'opencode', id })
+      assert.deepEqual([opened.status, d.launched], [404, []], id)
+    }
   } finally {
     db.close()
     d.store.db.close()

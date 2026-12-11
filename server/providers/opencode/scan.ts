@@ -118,8 +118,9 @@ export function sessionDescendants(database: string, id: string): string[] {
     if (!v1 && !v2) throw Error('The opencode database has no session table.')
     const children = new Map<string, string[]>()
     const copied = new Set<string>()
-    // opencode 2 deletes only the session_v2 row. Deletion cannot confirm a session whose opencode 1 row
-    // would remain: one in doubt, or one still due to be copied, which the copy would then bring back.
+    // opencode 2 deletes only session_v2 rows. Deletion cannot confirm a session whose opencode 1 row would
+    // remain: one in doubt, or one still due to be copied, which the copy would then bring back, perhaps as
+    // a subagent of a parent already deleted.
     const blocked = new Set<string>()
     for (const [table, names] of [
       ['session_v2', v2],
@@ -131,7 +132,7 @@ export function sessionDescendants(database: string, id: string): string[] {
         const child = String(row.id)
         if (table === 'session_v2') copied.add(child)
         else {
-          if (doubt || (copied.has(child) && pending(child))) blocked.add(child)
+          if (doubt || (v2 && pending(child))) blocked.add(child)
           if (copied.has(child) || !pending(child)) continue
         }
         if (typeof row.parent_id !== 'string') continue
@@ -152,9 +153,9 @@ export function sessionDescendants(database: string, id: string): string[] {
     if (blocked.has(id) || [...found].some((child) => blocked.has(child)))
       throw Error(
         doubt ??
-          'opencode 2 has not yet copied this session or one of its subagents from opencode 1. Deleting it now ' +
-            'would leave the opencode 1 session, which opencode 2 would copy back. Open opencode 2, let it ' +
-            'finish copying, then delete the session.'
+          'opencode 2 has not finished copying this session and its subagents from opencode 1. Deleting it now ' +
+            'would leave them in the opencode 1 table, and opencode 2 would copy them back. Open opencode 2, ' +
+            'let it finish copying, then delete the session.'
       )
     return [...found].filter((child) => opencodeId.test(child))
   } finally {
