@@ -11,6 +11,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { deleteLocalSession, deleteRevision } from '../server/delete.ts'
 import { Catalog } from '../server/inventory.ts'
@@ -108,4 +109,44 @@ test('Codex deletion targets the configured home and ID and surfaces native refu
   writeFileSync(cli, '#!/bin/sh\necho "Thread busy" >&2\nexit 1\n')
   await assert.rejects(deleteLocalSession(thread, f.paths, cli), /Thread busy/)
   assert.ok(f.catalog.find('claude', parent))
+})
+
+test('Codex deletion reads the thread back whether or not the CLI succeeds', async (t) => {
+  const f = fixture()
+  t.after(() => rmSync(f.root, { recursive: true, force: true }))
+  mkdirSync(f.paths.codex)
+  const state = join(f.paths.codex, 'state_5.sqlite')
+  const [kept, other] = ['dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee']
+  const db = new DatabaseSync(state)
+  db.exec('CREATE TABLE threads(id, rollout_path, cwd)')
+  for (const id of [kept, other])
+    db.prepare('INSERT INTO threads VALUES (?,?,?)').run(id, join(f.paths.codex, 'sessions', id), f.root)
+  db.close()
+  await f.catalog.refresh()
+  const cli = join(f.root, 'codex-cli')
+  const attempt = (id: string, script: string) => {
+    writeFileSync(cli, '#!/usr/bin/env node\n' + script, { mode: 0o700 })
+    return f.catalog.deleteSession(f.catalog.find('codex', id)!, cli)
+  }
+  // A refused delete keeps the thread listed.
+  const refused = await attempt(kept, "console.error('Thread busy')\nprocess.exit(1)")
+  assert.match(refused.error ?? '', /Thread busy/)
+  assert.deepEqual(refused.results, { [kept]: 'present' })
+  assert.ok(f.catalog.find('codex', kept))
+  // A zero exit that leaves the thread behind is a failure.
+  assert.deepEqual(await attempt(kept, ''), {
+    results: { [kept]: 'present' },
+    error: 'Codex did not delete the session.'
+  })
+  assert.ok(f.catalog.find('codex', kept))
+  const remove = `new (require('node:sqlite').DatabaseSync)(${JSON.stringify(state)}).prepare('DELETE FROM threads WHERE id=?').run(process.argv[5])`
+  assert.deepEqual(await attempt(kept, remove), { results: { [kept]: 'removed' }, error: undefined })
+  assert.equal(f.catalog.find('codex', kept), undefined)
+  // A thread that cannot be read back stays unavailable until a later scan lists it.
+  const unreadable = await attempt(
+    other,
+    `require('node:fs').writeFileSync(${JSON.stringify(state)}, 'not a database')`
+  )
+  assert.deepEqual(unreadable.results, { [other]: 'unknown' })
+  assert.equal(f.catalog.find('codex', other), undefined)
 })

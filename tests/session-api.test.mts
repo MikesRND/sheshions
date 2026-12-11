@@ -63,6 +63,7 @@ function setup(
         async deleteSession(session) {
           await onDelete?.(session)
           rows.splice(rows.indexOf(session), 1)
+          return { results: { [session.id]: 'removed' } }
         },
         setAlias(session, alias) {
           session.alias = alias || undefined

@@ -969,7 +969,17 @@ test('opencode deletion drops the subagents it removed and keeps any it left beh
     const f = fixture()
     const d = await deletion(f, { keepChildren })
     try {
-      assert.equal((await d.remove(ids.root)).status, 200)
+      const deleted = await d.remove(ids.root)
+      assert.deepEqual(
+        [deleted.status, deleted.value],
+        [
+          200,
+          {
+            deleted: true,
+            results: { [ids.root]: 'removed', [ids.agent]: keepChildren ? 'present' : 'removed' }
+          }
+        ]
+      )
       assert.deepEqual(d.invoked(), [ids.root])
       // Another tab opens the subagent before the list refreshes.
       const opened = await d.post('/api/open', { provider: 'opencode', id: ids.agent })
@@ -1023,7 +1033,10 @@ test('a partly failed opencode deletion drops the subagent it removed and keeps 
   try {
     const failed = await d.remove(ids.root)
     assert.equal(failed.status, 400)
-    assert.equal(failed.value.error, 'opencode could not delete the session. Error: database is locked')
+    assert.deepEqual(failed.value, {
+      error: 'opencode could not delete the session. Error: database is locked',
+      results: { [ids.root]: 'present', [ids.agent]: 'removed', [sibling]: 'present' }
+    })
     // Another tab acts before the list refreshes.
     const gone = await open(d, ids.agent)
     assert.deepEqual([gone.status, gone.value.error], unavailable)
@@ -1050,7 +1063,13 @@ console.error('Error: disk I/O error')
 process.exit(1)`
   })
   try {
-    assert.match((await d.remove(ids.root)).value.error, /disk I\/O error/)
+    const failed = await d.remove(ids.root)
+    assert.match(failed.value.error, /disk I\/O error/)
+    assert.deepEqual(failed.value.results, {
+      [ids.root]: 'unknown',
+      [ids.agent]: 'unknown',
+      [sibling]: 'unknown'
+    })
     for (const id of [ids.root, ids.agent, sibling]) {
       const refused = await open(d, id)
       assert.deepEqual([refused.status, refused.value.error], unavailable, id)
@@ -1106,7 +1125,11 @@ process.exit(1)`
     assert.equal(early, 'waiting')
     release()
     await stale
-    assert.equal((await response).status, 400)
+    const failed = await response
+    assert.deepEqual(
+      [failed.status, failed.value.results],
+      [400, { [ids.root]: 'present', [ids.agent]: 'removed', [sibling]: 'present' }]
+    )
     const gone = await open(d, ids.agent)
     assert.deepEqual([gone.status, gone.value.error], unavailable)
     assert.equal((await open(d, sibling)).status, 200)
@@ -1286,6 +1309,7 @@ test('the API accepts opencode IDs only for opencode sessions and launches its C
         async deleteSession(s, cli) {
           deleted.push([s.id, cli])
           await gate
+          return { results: { [s.id]: 'removed' } }
         }
       },
       cli: (name) => '/usr/bin/' + name,

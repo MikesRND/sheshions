@@ -3,13 +3,13 @@ import { existsSync, statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
-import type { Session } from '../shared/model.ts'
+import { providerNames, type Session } from '../shared/model.ts'
 import { loadAliases, storeAlias } from './aliases.ts'
 import { deleteLocalSession } from './delete.ts'
 import { loadDirectories, storeDirectory } from './directories.ts'
 import { loadForkParents, resolveLineage } from './forest.ts'
 import { scanClaude } from './providers/claude/scan.ts'
-import { scanCodex } from './providers/codex/db.ts'
+import { scanCodex, threadRecorded } from './providers/codex/db.ts'
 import { scanOpencode, sessionDescendants, sessionRecorded } from './providers/opencode/scan.ts'
 
 // opencode is the path of its SQLite database.
@@ -22,6 +22,9 @@ export type ScanPaths = {
   legacyCache?: string
 }
 export type Inventory = { sessions: Session[]; errors: string[]; scannedAt: number }
+// What a deletion did to each session it covered, read back from the provider. A failed read is unknown.
+export type DeletionResult = 'removed' | 'present' | 'unknown'
+export type Deletion = { results: Record<string, DeletionResult>; error?: string }
 // A directory's project is the main worktree of its Git repository, or the directory itself outside one.
 // The scan and New use this one rule, so a new session's first tab matches its later dashboard group.
 export function projectRoot(cwd: string) {
@@ -176,39 +179,42 @@ export class Catalog {
     if (!this.paths.opencode) throw Error('The opencode database is unavailable.')
     return sessionDescendants(this.paths.opencode, session.id)
   }
-  // Settles every affected row before the caller releases its locks, then reports the provider's own error.
-  async deleteSession(session: Session, cli?: string, alongWith: string[] = []) {
-    let failure: { error: unknown } | undefined
+  // Settles every affected row before the caller releases its locks. The provider's own error is kept.
+  async deleteSession(session: Session, cli?: string, alongWith: string[] = []): Promise<Deletion> {
+    let error: string | undefined
     try {
       await deleteLocalSession(session, this.paths, cli)
-    } catch (error) {
-      failure = { error }
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e)
     }
-    // The provider can remove some of these sessions and still fail, so check each one either way. Drop each
-    // one that is gone or unconfirmed, so no action reaches it until a later scan lists it again. One
-    // confirmed to remain, such as a descendant opencode left behind, stays listed.
-    const gone = new Set<string>()
-    for (const id of [session.id, ...alongWith])
-      if ((id === session.id && !failure) || !this.remains(session, id)) gone.add(id)
-    // An older scan may already be in flight. Evict its stale rows before allowing another action.
+    // The provider can remove some of these sessions and still fail, so read each one back either way.
+    const results = new Map([session.id, ...alongWith].map((id) => [id, this.outcome(session, id)]))
+    if (!error && results.get(session.id) === 'present')
+      error = providerNames[session.provider] + ' did not delete the session.'
+    // An older scan may already be in flight. Evict its stale rows before allowing another action. A session
+    // that is gone or unconfirmed stays unavailable until a later scan lists it again.
     await this.pending?.catch(() => {})
     if (this.last)
-      this.last.sessions = this.last.sessions.filter(
-        (s) => s.provider !== session.provider || !gone.has(s.id)
-      )
-    if (failure) throw failure.error
+      this.last.sessions = this.last.sessions.filter((s) => {
+        const result = s.provider === session.provider ? results.get(s.id) : undefined
+        return !result || result === 'present'
+      })
+    return { results: Object.fromEntries(results), error }
   }
-  // Whether a session a deletion covered certainly remains. Only opencode can remove more than the selected
-  // session. A failed check, or a Codex thread after a failed delete, counts as unconfirmed.
-  private remains(session: Session, id: string) {
+  // Reads a covered session back from opencode's database, Codex's newest state database or the Claude transcript.
+  private outcome(session: Session, id: string): DeletionResult {
     try {
-      if (session.provider === 'opencode')
-        return !!this.paths.opencode && sessionRecorded(this.paths.opencode, id)
-      if (session.provider === 'claude') return !!session.transcriptPath && existsSync(session.transcriptPath)
+      let present: boolean
+      if (session.provider === 'opencode') {
+        if (!this.paths.opencode) return 'unknown'
+        present = sessionRecorded(this.paths.opencode, id)
+      } else if (session.provider === 'codex') present = threadRecorded(this.paths.codex, id)
+      else if (session.transcriptPath) present = existsSync(session.transcriptPath)
+      else return 'unknown'
+      return present ? 'present' : 'removed'
     } catch {
-      /* unconfirmed */
+      return 'unknown'
     }
-    return false
   }
   setAlias(session: Session, alias: string) {
     if (!this.paths.state) throw Error('Alias storage is unavailable.')

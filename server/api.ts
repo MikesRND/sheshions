@@ -5,7 +5,7 @@ import type { Provider, Session, SessionList } from '../shared/model.ts'
 import { aliasMaxLength, isProvider, providerNames, uuid, validSessionId } from '../shared/model.ts'
 import { deleteRevision } from './delete.ts'
 import { body } from './http.ts'
-import type { Catalog } from './inventory.ts'
+import type { Catalog, Deletion } from './inventory.ts'
 import { directoryExists } from './inventory.ts'
 import type { Action, Launches, LaunchTarget, NewTarget, Target } from './launches.ts'
 
@@ -176,9 +176,10 @@ export function sessionApi(services: Services) {
         }
         // Hold every affected session, so none can open between these checks and the deletion.
         for (const k of keys) deleting.add(k)
+        let deletion: Deletion
         try {
           // The catalog settles every affected row, even after a provider failure, before the locks are released.
-          await catalog.deleteSession(
+          deletion = await catalog.deleteSession(
             session,
             session.provider === 'claude' ? undefined : services.cli(session.provider),
             children
@@ -186,7 +187,9 @@ export function sessionApi(services: Services) {
         } finally {
           for (const k of keys) deleting.delete(k)
         }
-        return json(res, 200, { deleted: true })
+        const { results, error } = deletion
+        if (error !== undefined) return json(res, 400, { error, results })
+        return json(res, 200, { deleted: true, results })
       }
       if (rename) {
         if (!services.canRename) return json(res, 403, { error: 'Renaming is disabled in read-only mode.' })
