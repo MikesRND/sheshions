@@ -13,6 +13,25 @@ import { scanCodex } from './providers/codex/db.ts'
 
 export type ScanPaths = { claude: string; codex: string; cache: string; state?: string; legacyCache?: string }
 export type Inventory = { sessions: Session[]; errors: string[]; scannedAt: number }
+// A directory's project is the main worktree of its Git repository, or the directory itself outside one.
+// The scan and New use this one rule, so a new session's first tab matches its later dashboard group.
+export function projectRoot(cwd: string) {
+  try {
+    const result = execFileSync('git', ['-C', cwd, 'worktree', 'list', '--porcelain', '-z'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' },
+      timeout: 2000
+    })
+    const first = result.split('\0', 1)[0]
+    const root = first.startsWith('worktree ') && isAbsolute(first.slice(9)) ? first.slice(9) : cwd
+    return { root, verified: true }
+  } catch (e) {
+    const diagnostic = String((e as { stderr?: string }).stderr ?? '')
+    return { root: cwd, verified: diagnostic.includes('not a git repository') }
+  }
+}
+
 export function directoryExists(path: unknown): path is string {
   if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\0')) return false
   try {
@@ -42,24 +61,12 @@ export async function scanInventory(paths: ScanPaths): Promise<Inventory> {
       const cached = roots.get(cwd)
       if (cached) return cached
       const previous = known.get(cwd)?.root
-      let root = cwd
-      try {
-        const result = execFileSync('git', ['-C', cwd, 'worktree', 'list', '--porcelain', '-z'], {
-          encoding: 'utf8',
-          stdio: ['ignore', 'pipe', 'pipe'],
-          env: { ...process.env, LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' },
-          timeout: 2000
-        })
-        const first = result.split('\0', 1)[0]
-        if (first.startsWith('worktree ') && isAbsolute(first.slice(9))) root = first.slice(9)
-      } catch (e) {
-        const diagnostic = String((e as { stderr?: string }).stderr ?? '')
-        if (!diagnostic.includes('not a git repository')) {
-          errors.push('Could not verify the Git project for ' + cwd)
-          root = typeof previous === 'string' ? previous : cwd
-          roots.set(cwd, root)
-          return root
-        }
+      const { root, verified } = projectRoot(cwd)
+      if (!verified) {
+        errors.push('Could not verify the Git project for ' + cwd)
+        const fallback = typeof previous === 'string' ? previous : cwd
+        roots.set(cwd, fallback)
+        return fallback
       }
       roots.set(cwd, root)
       if (previous !== root) remember.run(cwd, root)
@@ -145,6 +152,10 @@ export class Catalog {
   }
   find(provider: string, id: string) {
     return this.last?.sessions.find((s) => s.provider === provider && s.id === id)
+  }
+  // The project the next scan will list a new session in this directory under.
+  projectFor(directory: string) {
+    return projectRoot(directory).root
   }
   async deleteSession(session: Session, codexCli?: string) {
     await deleteLocalSession(session, this.paths, codexCli)

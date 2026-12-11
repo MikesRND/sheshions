@@ -10,7 +10,10 @@ import { directoryExists } from './inventory.ts'
 import type { Action, Launches, LaunchTarget, NewTarget, Target } from './launches.ts'
 
 type Services = {
-  catalog: Pick<Catalog, 'refresh' | 'find' | 'rememberDirectory' | 'setAlias' | 'deleteSession'>
+  catalog: Pick<
+    Catalog,
+    'refresh' | 'find' | 'projectFor' | 'rememberDirectory' | 'setAlias' | 'deleteSession'
+  >
   launches: Launches
   canLaunch: boolean
   canRename: boolean
@@ -29,7 +32,14 @@ function json(res: ServerResponse, code: number, value: unknown) {
   res.end(JSON.stringify(value))
 }
 function identity(s: Session): Target {
-  return { provider: s.provider, sessionId: s.id, cwd: s.cwd ?? '', title: s.alias ?? s.title, cli: '' }
+  return {
+    provider: s.provider,
+    sessionId: s.id,
+    cwd: s.cwd ?? '',
+    title: s.alias ?? s.title,
+    folder: s.project ? basename(s.project) : undefined,
+    cli: ''
+  }
 }
 
 export function sessionApi(services: Services) {
@@ -103,12 +113,13 @@ export function sessionApi(services: Services) {
         if (!directoryExists(directory))
           return json(res, 400, { error: 'Choose an existing absolute WSL directory.' })
         const cli = services.cli(provider)
-        const title = (provider === 'claude' ? 'Claude ' : 'Codex ') + (basename(directory) || directory)
+        const title = provider === 'claude' ? 'Claude' : 'Codex'
         const target: NewTarget = {
           mode: 'new',
           cwd: directory,
           cli,
           title: name ?? (parent ? 'Fork of ' + (parent.alias ?? parent.title) : title),
+          folder: basename(catalog.projectFor(directory)) || undefined,
           name,
           requestId,
           fork: parent ? { parentId: parent.id, transcriptPath: parent.transcriptPath } : undefined,

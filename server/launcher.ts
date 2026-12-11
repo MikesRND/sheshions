@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { request } from 'node:http'
-import { resolve } from 'node:path'
+import { basename, resolve } from 'node:path'
 import type { LaunchTarget, ShimRequest } from './launches.ts'
 import { identify } from './providers/claude/live.ts'
 import { prepareThread } from './providers/codex/create.ts'
@@ -37,6 +37,22 @@ export function environmentForCli(target: ReturnType<typeof targetForShim>, tab 
   return env
 }
 
+const tabText = (text: string, max: number) =>
+  text
+    .replace(/[^a-zA-Z0-9._-]+/g, ' ')
+    .trim()
+    .replace(/^-+/, '')
+    .trim()
+    .slice(0, max)
+    .trim()
+
+// Clean each part before adding the colon. Cleaning removes colons, so the separator stays unambiguous.
+function tabTitle(target: LaunchTarget) {
+  const folder = tabText(target.folder || basename(target.cwd), 24)
+  const topic = tabText(target.title, 64) || target.provider
+  return folder ? folder + ':' + topic : topic
+}
+
 export function terminalArgs(
   target: LaunchTarget,
   token: string,
@@ -52,12 +68,7 @@ export function terminalArgs(
     throw new Error('Invalid WSL launcher argument')
   const titleId = target.mode === 'new' ? (target.sessionId ?? target.requestId) : target.sessionId
   if (!/^[a-fA-F0-9-]{36}$/.test(titleId)) throw new Error('Invalid launch title ID')
-  const alias = target.title
-    .replace(/[^a-zA-Z0-9._-]+/g, ' ')
-    .trim()
-    .replace(/^-+/, '')
-    .trim()
-  const title = (alias.slice(0, 64) || target.provider) + ' ' + titleId.slice(-8)
+  const title = tabTitle(target) + ' ' + titleId.slice(-8)
   return [
     '-w',
     '0',

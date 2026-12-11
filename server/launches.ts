@@ -10,6 +10,8 @@ type Destination = {
   cwd: string
   cli: string
   title: string
+  // The dashboard project's folder name, shown before the title in the terminal tab.
+  folder?: string
 }
 export type Target = Destination & {
   mode?: 'resume'

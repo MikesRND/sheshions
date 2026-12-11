@@ -13,7 +13,8 @@ body {
 }
 button,
 summary,
-input {
+input,
+select {
   font: inherit;
 }
 button,
@@ -25,7 +26,8 @@ button {
 }
 button:focus-visible,
 summary:focus-visible,
-input:focus-visible {
+input:focus-visible,
+select:focus-visible {
   outline: 2px solid #20785e;
   outline-offset: 3px;
 }
@@ -171,9 +173,8 @@ main {
   width: 100%;
 }
 header,
-.grouphead,
 .filterbar,
-.row,
+.cell,
 .session,
 .search,
 .segments {
@@ -265,8 +266,9 @@ header p {
   padding: 1px 6px;
 }
 .filterbar {
+  flex-wrap: wrap;
   justify-content: space-between;
-  margin-top: 12px;
+  margin-top: 8px;
   gap: 8px;
 }
 .segments {
@@ -275,6 +277,10 @@ header p {
   margin: 0;
   padding: 0;
   min-width: 0;
+}
+.segments button,
+.filters summary {
+  white-space: nowrap;
 }
 .segments button {
   background: transparent;
@@ -285,6 +291,21 @@ header p {
   background: #e2ebe1;
   color: #244c3b;
   border-color: #cad8c9;
+}
+.view-options {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.segments.viewbar {
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.viewbar > span {
+  margin-inline: 12px 2px;
+  font-size: 12px;
+  color: #617067;
+  white-space: nowrap;
 }
 .filters {
   position: relative;
@@ -328,47 +349,172 @@ header p {
 .destructive {
   color: #8d322b;
 }
-.group {
-  margin: 26px 0;
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
-.grouphead {
+.sessions-wrap {
+  margin: 26px 0;
+  background: #fff;
+  border: 1px solid #d9dfd7;
+  border-radius: 9px;
+  overflow: hidden;
+  /* Columns adapt to this box, so dragging the sidebar divider compacts the table as a narrow window does. */
+  container: sessions / inline-size;
+}
+/* Keep table display on rows and cells. Lay out cell contents with inner elements. */
+.sessions {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.sessions th,
+.sessions td {
+  padding: 9px 13px;
+  text-align: left;
+  vertical-align: middle;
+  font-weight: inherit;
+}
+.sessions thead th {
+  padding-block: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #617067;
+  background: #f6f8f4;
+  border-bottom: 1px solid #d9dfd7;
+}
+.sessions .col-project {
+  width: 170px;
+}
+.sessions .col-provider {
+  width: 84px;
+}
+.sessions .col-status {
+  width: 140px;
+}
+.sessions .col-updated {
+  width: 100px;
+}
+.sessions .col-open {
+  width: 128px;
+  text-align: right;
+}
+.sessions .group-row > * {
+  padding-top: 18px;
+  padding-bottom: 8px;
+  border-top: 1px solid #d9dfd7;
+  background: #fafbf9;
+}
+thead + tbody > tr:first-child > * {
+  border-top: 0;
+}
+.sessions .divider-row > th {
+  padding-top: 18px;
+  padding-bottom: 7px;
+  font-size: 12px;
+  font-weight: 650;
+  color: #44554a;
+  border-top: 1px solid #d9dfd7;
+  background: #fafbf9;
+}
+.divider-row .group-count {
+  margin-inline-start: 5px;
+  font-weight: 400;
+}
+.sessions .more-row > td {
+  padding-top: 2px;
+  padding-bottom: 12px;
+}
+.more {
+  border: 0;
+  background: transparent;
+  padding: 4px 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: #20785e;
+}
+.more:hover {
+  text-decoration: underline;
+}
+.group-label {
+  display: flex;
+  align-items: baseline;
   gap: 9px;
-  margin: 0 3px 9px;
   min-width: 0;
 }
-.grouphead h2 {
+.group-name {
   font-size: 17px;
+  font-weight: 650;
   letter-spacing: -0.4px;
-  margin: 0;
 }
-.grouphead span {
+.group-count {
   color: #506457;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
-.grouphead small {
+.group-label small {
   color: #647268;
+  font-size: 12px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   margin-left: auto;
 }
-.group ul {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-  background: #fff;
-  border: 1px solid #d9dfd7;
-  border-radius: 9px;
+.group-new {
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
 }
-.group li + li {
+.group-new:hover {
+  background: #edf3ed;
+}
+.session-row > td {
+  height: 50px;
   border-top: 1px solid #e3e8e1;
 }
-.row {
+.sessions td.col-session {
+  overflow: hidden;
+}
+.cell {
   gap: 14px;
-  padding: 9px 13px;
-  padding-inline-start: calc(13px + min(var(--depth, 0), 6) * 16px);
-  min-height: 50px;
+  min-width: 0;
+  padding-inline-start: calc(min(var(--depth, 0), 6) * 16px);
+}
+.project-link {
+  display: block;
+  max-width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 3px 0;
+  text-align: left;
+  color: #33463b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.project-link:hover {
+  text-decoration: underline;
+}
+.provider.compact,
+.project-tag {
+  display: none;
+}
+.project-tag {
+  flex: none;
+  max-width: 14em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border: 1px solid #d9dfd7;
+  border-radius: 4px;
+  padding: 1px 6px;
+}
+.sessions .detail-row > td,
+.sessions .message-row > td {
+  padding: 0;
 }
 .branch,
 .relation,
@@ -385,7 +531,7 @@ header p {
   padding: 3px 7px;
   font-size: 12px;
 }
-.context .row {
+.context > td {
   background: #f1f4ef;
 }
 .context .session strong {
@@ -505,12 +651,6 @@ footer {
   main {
     padding: 22px;
   }
-  .row {
-    gap: 8px;
-  }
-  time {
-    display: none;
-  }
 }
 @media (max-width: 650px) {
   .app {
@@ -547,20 +687,6 @@ footer {
   main {
     padding: 20px 12px;
   }
-  .grouphead small {
-    max-width: 50%;
-  }
-  .status {
-    display: none;
-  }
-  .session {
-    gap: 7px;
-  }
-  .row {
-    padding: 8px;
-    padding-inline-start: calc(8px + min(var(--depth, 0), 3) * 8px);
-    flex-wrap: wrap;
-  }
   .segments {
     gap: 0;
   }
@@ -569,5 +695,74 @@ footer {
   }
   .tools {
     margin: 22px 0;
+  }
+}
+@container sessions (max-width: 860px) {
+  .cell {
+    gap: 8px;
+  }
+  /* Hidden columns keep their cells at zero width. Removing cells would break the heading rows' colspans. */
+  .sessions .col-updated {
+    width: 0;
+    padding: 0;
+  }
+  .sessions .col-updated > * {
+    display: none;
+  }
+  .sessions .col-project {
+    width: 120px;
+  }
+  .sessions .col-status,
+  .sessions .col-open {
+    width: 96px;
+  }
+  .sessions .col-provider {
+    width: 76px;
+  }
+  .group-new .wide {
+    display: none;
+  }
+}
+@container sessions (max-width: 560px) {
+  /* The provider moves beside the title. Under a project heading, so does another project's name. */
+  .sessions .col-status,
+  .sessions .col-provider,
+  .sessions.grouped .col-project {
+    width: 0;
+    padding: 0;
+  }
+  .sessions .col-status > *,
+  .sessions .col-provider > *,
+  .sessions.grouped .col-project > * {
+    display: none;
+  }
+  .provider.compact,
+  .sessions.grouped .project-tag {
+    display: block;
+  }
+  .sessions th,
+  .sessions td {
+    padding-inline: 8px;
+  }
+  .sessions .col-project {
+    width: 92px;
+  }
+  .sessions .col-open {
+    width: 90px;
+  }
+  .group-label small {
+    display: none;
+  }
+  /* When badges leave too little room, the title takes its own line below them at full width. */
+  .session {
+    flex-wrap: wrap;
+    gap: 2px 7px;
+  }
+  .session strong {
+    flex: 1 1 12ch;
+  }
+  .cell {
+    padding-inline-start: calc(min(var(--depth, 0), 3) * 8px);
+    flex-wrap: wrap;
   }
 }

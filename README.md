@@ -17,16 +17,19 @@ Open the [dashboard](http://127.0.0.1:4381) in your Windows browser. Keep the WS
 
 ## Find and resume a session
 
-Select **New session**, choose Claude or Codex, and confirm the project directory. You can also enter an existing absolute WSL path for a project that has no sessions yet. **Start session** opens a named Windows Terminal tab. Return to the dashboard or select **Refresh** after the CLI records the conversation to see it in the list.
+Select **New session**, choose Claude or Codex, and confirm the project directory. To start in a listed project, select **New session** on its heading instead. You can also enter an existing absolute WSL path for a project that has no sessions yet. **Start session** opens a named Windows Terminal tab. Return to the dashboard or select **Refresh** after the CLI records the conversation to see it in the list.
 
-Enter an optional **Session name** to set the conversation’s title in Claude or Codex and use it on the first terminal tab. Leave it blank for the provider’s default naming. You can give the session a separate dashboard alias later with **Rename**.
+Enter an optional **Session name** to set the conversation’s title in Claude or Codex and use it on the first terminal tab. Leave it blank for the provider’s default naming. Each tab title starts with the project’s folder name, such as `sheshions:Claude 1a2b3c4d`, and ends with the last eight characters of the session ID. You can give the session a separate dashboard alias later with **Rename**.
 
 - Choose a project in the sidebar, or press `/` to search by title, path, or session ID. The list refreshes when you return to the browser. Select **Refresh** to scan immediately.
+- The row under the search box chooses the page. **Recent sessions** is one timeline across every project, newest first, with running sessions at the top and a divider for each period. **All projects** lists projects by name. Each one shows its three newest sessions. Select **Show more** to see the rest. A search lists every match. The browser remembers your choice.
+- To show one project, select it under **Recent projects**, in the sidebar, or in the **Project** column. **Recent projects** lists the projects you used last, as many as fit on the row.
+- A session and its forks move as one, placed by the newest matching session. A fork made in another project stays under its parent and shows its own project.
 - Expand shared directory paths with their arrows. Select a project name to see its sessions. Drag the sidebar divider to resize it, or focus it and use the arrow keys. The browser remembers the width and collapsed paths.
 - Use **Filters** to include archived sessions and Codex subagents or hide Claude SDK sessions. The browser remembers your choices.
 - Forks appear under their parents. Select a title to inspect its session ID, directory, and parent evidence. A continuation opens at its latest part. Expand **parts** to resume an earlier one.
 - To branch a conversation, select its title and choose **Fork session…**. Confirm the directory and optionally name the child. The fork opens in its own tab and appears under the selected session once the provider records it. You can keep working in the parent while the child is open.
-- To give a session a local name, select its title, choose **Rename**, and save. This works while the session is running. Search finds both names. The next tab uses a shortened, sanitized version of the dashboard name and a session ID suffix. Clear the name and save to use the provider title again.
+- To give a session a local name, select its title, choose **Rename**, and save. This works while the session is running. Search finds both names. The next tab uses the project folder name, then a shortened, sanitized version of the dashboard name and the session ID suffix. Clear the name and save to use the provider title again.
 - Select **Open** to resume in Windows Terminal. **Running** means Sheshions detected an active Claude registration or Codex writer lock. If the session is already running, continue in its existing terminal.
 - If a working directory has moved, choose a project or enter an existing absolute WSL path. Select **Open here** to confirm that checkout. You can save the replacement for future opens.
 - To permanently delete a local conversation, close its terminal, select its title, choose **Delete session…**, and confirm **Delete permanently**. Each deletion applies to one session. Its forks stay available. For a continuation, expand **parts** to choose which part to delete.
