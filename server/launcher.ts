@@ -3,9 +3,11 @@ import { createHash, randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { request } from 'node:http'
 import { basename, resolve } from 'node:path'
-import type { LaunchTarget, ShimRequest } from './launches.ts'
+import { providerNames } from '../shared/model.ts'
+import { type LaunchTarget, prepared, type ShimRequest } from './launches.ts'
 import { identify } from './providers/claude/live.ts'
 import { prepareThread } from './providers/codex/create.ts'
+import { prepareSession } from './providers/opencode/create.ts'
 
 export function pathFingerprint(env = process.env) {
   return createHash('sha256')
@@ -20,19 +22,26 @@ export function targetForShim(target: LaunchTarget, env = process.env) {
     shellPath: env.PATH,
     codexHome: target.provider === 'codex' && env.CODEX_HOME ? resolve(env.CODEX_HOME) : undefined,
     claudeConfigDir:
-      target.provider === 'claude' && env.CLAUDE_CONFIG_DIR ? resolve(env.CLAUDE_CONFIG_DIR) : undefined
+      target.provider === 'claude' && env.CLAUDE_CONFIG_DIR ? resolve(env.CLAUDE_CONFIG_DIR) : undefined,
+    // opencode keeps its sessions in XDG_DATA_HOME, or in OPENCODE_DB when that is set.
+    xdgDataHome: target.provider === 'opencode' && env.XDG_DATA_HOME ? resolve(env.XDG_DATA_HOME) : undefined,
+    opencodeDb: target.provider === 'opencode' ? env.OPENCODE_DB || undefined : undefined
   }
+}
+
+function setOrDelete(env: NodeJS.ProcessEnv, name: string, value: string | undefined) {
+  if (value) env[name] = value
+  else delete env[name]
 }
 
 export function environmentForCli(target: ReturnType<typeof targetForShim>, tab = process.env) {
   const env = { ...tab }
   if (target.shellPath !== undefined) env.PATH = target.shellPath
-  if (target.provider === 'claude') {
-    if (target.claudeConfigDir) env.CLAUDE_CONFIG_DIR = target.claudeConfigDir
-    else delete env.CLAUDE_CONFIG_DIR
-  } else {
-    if (target.codexHome) env.CODEX_HOME = target.codexHome
-    else delete env.CODEX_HOME
+  if (target.provider === 'claude') setOrDelete(env, 'CLAUDE_CONFIG_DIR', target.claudeConfigDir)
+  else if (target.provider === 'codex') setOrDelete(env, 'CODEX_HOME', target.codexHome)
+  else {
+    setOrDelete(env, 'XDG_DATA_HOME', target.xdgDataHome)
+    setOrDelete(env, 'OPENCODE_DB', target.opencodeDb)
   }
   return env
 }
@@ -67,7 +76,7 @@ export function terminalArgs(
   )
     throw new Error('Invalid WSL launcher argument')
   const titleId = target.mode === 'new' ? (target.sessionId ?? target.requestId) : target.sessionId
-  if (!/^[a-fA-F0-9-]{36}$/.test(titleId)) throw new Error('Invalid launch title ID')
+  if (!/^(?:[a-fA-F0-9-]{36}|ses_[a-zA-Z0-9]{26})$/.test(titleId)) throw new Error('Invalid launch title ID')
   const title = tabTitle(target) + ' ' + titleId.slice(-8)
   return [
     '-w',
@@ -127,14 +136,18 @@ function cliArgs(target: LaunchTarget) {
       return args
     }
     if (!target.sessionId) {
-      if (target.fork) throw Error('Codex did not reserve a child thread.')
+      // A bare opencode TUI would hold a session that Running and Delete cannot see.
+      if (target.fork || target.provider === 'opencode')
+        throw Error(
+          providerNames[target.provider] + ' did not reserve a ' + (target.fork ? 'child ' : '') + 'session.'
+        )
       return ['-C', target.cwd]
     }
-    return ['resume', target.sessionId, '-C', target.cwd]
   }
-  return target.provider === 'claude'
-    ? ['--resume', target.transcriptPath ?? target.sessionId]
-    : ['resume', target.sessionId, '-C', target.cwd]
+  if (target.provider === 'claude') return ['--resume', target.transcriptPath ?? target.sessionId]
+  // opencode opens the session by ID in the spawn directory.
+  if (target.provider === 'opencode') return ['--session', target.sessionId!]
+  return ['resume', target.sessionId!, '-C', target.cwd]
 }
 
 export async function runShim(socket: string, token: string, transport = send) {
@@ -153,28 +166,33 @@ export async function runShim(socket: string, token: string, transport = send) {
   const env = environmentForCli(target)
   let child: ReturnType<typeof spawn>
   try {
-    if (
-      target.mode === 'new' &&
-      target.provider === 'codex' &&
-      (target.name || target.fork) &&
-      !target.sessionId
-    ) {
-      target.sessionId = await prepareThread(
+    if (target.mode === 'new' && target.provider !== 'claude' && prepared(target) && !target.sessionId) {
+      const what = target.provider === 'codex' ? 'Codex thread' : 'opencode session'
+      const prepare = target.provider === 'codex' ? prepareThread : prepareSession
+      const id = await prepare(
         target.cli,
         target.cwd,
         env,
         { name: target.name, parentId: target.fork?.parentId },
         async (sessionId) => {
           if (!(await report('bind', { sessionId })).granted)
-            throw Error('The dashboard could not reserve this Codex thread.')
+            throw Error('The dashboard could not reserve this ' + what + '.')
         }
       )
-      if (!(await report('ready')).granted)
-        throw Error('The Codex thread could not be opened. Check the dashboard.')
+      target.sessionId = id
+      // The child exists from here on, so each failure names it for recovery from the dashboard.
+      const kept = ' It was kept. Open, rename or delete it from the dashboard.'
+      const ready = await report('ready').catch((e: Error) => {
+        throw Error(
+          'The dashboard could not be reached to open the ' + what + ' ' + id + ' (' + e.message + ').' + kept
+        )
+      })
+      if (!ready.granted) throw Error('The ' + what + ' ' + id + ' could not be opened.' + kept)
     }
     child = spawn(target.cli, cliArgs(target), { cwd: target.cwd, stdio: 'inherit', env })
   } catch (error) {
-    await report('failed', { error: String(error) })
+    // The dashboard may be the reason for the failure. Its report must not replace this error.
+    await report('failed', { error: String(error) }).catch((e) => console.error('Failure report:', e.message))
     throw error
   }
   // Install both handlers before yielding. A CLI may fail or exit immediately.

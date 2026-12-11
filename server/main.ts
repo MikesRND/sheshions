@@ -12,11 +12,17 @@ import { body, listenPrivate } from './http.ts'
 import { Catalog } from './inventory.ts'
 import { runShim, targetForShim, terminalArgs } from './launcher.ts'
 import { Launches, observeSessions } from './launches.ts'
+import { opencodeDatabase } from './providers/opencode/scan.ts'
 
 const state = join(homedir(), '.local/state/sheshions')
 const socket = join(state, 'shim.sock')
 const data = resolve(process.env.SHESHIONS_DATA_DIR || join(homedir(), '.local/share/sheshions'))
-const fixtureStores = process.env.SHESHIONS_CLAUDE_HOME || process.env.SHESHIONS_CODEX_HOME
+const fixtureStores =
+  process.env.SHESHIONS_CLAUDE_HOME || process.env.SHESHIONS_CODEX_HOME || process.env.SHESHIONS_OPENCODE_HOME
+const opencodeData = resolve(
+  process.env.SHESHIONS_OPENCODE_HOME ||
+    join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'opencode')
+)
 const appDatabase = join(data, 'sheshions.sqlite')
 const script = fileURLToPath(import.meta.url)
 const paths = {
@@ -24,6 +30,10 @@ const paths = {
     process.env.SHESHIONS_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')
   ),
   codex: resolve(process.env.SHESHIONS_CODEX_HOME || process.env.CODEX_HOME || join(homedir(), '.codex')),
+  opencode: opencodeDatabase(
+    opencodeData,
+    process.env.SHESHIONS_OPENCODE_HOME ? undefined : process.env.OPENCODE_DB
+  ),
   cache: join(data, 'metadata.sqlite'),
   state: fixtureStores ? undefined : appDatabase
 }

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { basename } from 'node:path'
 import type { Provider, Session, SessionList } from '../shared/model.ts'
-import { aliasMaxLength, uuid } from '../shared/model.ts'
+import { aliasMaxLength, isProvider, providerNames, uuid, validSessionId } from '../shared/model.ts'
 import { deleteRevision } from './delete.ts'
 import { body } from './http.ts'
 import type { Catalog } from './inventory.ts'
@@ -12,7 +12,7 @@ import type { Action, Launches, LaunchTarget, NewTarget, Target } from './launch
 type Services = {
   catalog: Pick<
     Catalog,
-    'refresh' | 'find' | 'projectFor' | 'rememberDirectory' | 'setAlias' | 'deleteSession'
+    'refresh' | 'find' | 'projectFor' | 'rememberDirectory' | 'setAlias' | 'deleteSession' | 'deletedWith'
   >
   launches: Launches
   canLaunch: boolean
@@ -84,14 +84,15 @@ export function sessionApi(services: Services) {
           return json(res, 409, { error: 'Terminal launching is unavailable in this dashboard.' })
         if (
           !input ||
-          !['claude', 'codex'].includes(input.provider) ||
+          !isProvider(input.provider) ||
           typeof input.requestId !== 'string' ||
           !uuid.test(input.requestId)
         )
           return json(res, 400, { error: 'Invalid provider or launch request.' })
-        const { provider, directory, requestId } = input
+        const { directory, requestId } = input
+        const provider: Provider = input.provider
         const parentId = fork ? input.parentId : undefined
-        if (fork && (typeof parentId !== 'string' || !uuid.test(parentId)))
+        if (fork && !validSessionId(provider, parentId))
           return json(res, 400, { error: 'Choose a valid parent session.' })
         if (input.name !== undefined && !validName(input.name)) return json(res, 400, { error: nameError })
         const name = input.name?.trim() || undefined
@@ -113,7 +114,7 @@ export function sessionApi(services: Services) {
         if (!directoryExists(directory))
           return json(res, 400, { error: 'Choose an existing absolute WSL directory.' })
         const cli = services.cli(provider)
-        const title = provider === 'claude' ? 'Claude' : 'Codex'
+        const title = providerNames[provider]
         const target: NewTarget = {
           mode: 'new',
           cwd: directory,
@@ -123,7 +124,7 @@ export function sessionApi(services: Services) {
           name,
           requestId,
           fork: parent ? { parentId: parent.id, transcriptPath: parent.transcriptPath } : undefined,
-          ...(provider === 'claude' ? { provider: 'claude', sessionId: randomUUID() } : { provider: 'codex' })
+          ...(provider === 'claude' ? { provider, sessionId: randomUUID() } : { provider })
         }
         const token = launches.newSession(target)
         try {
@@ -135,9 +136,8 @@ export function sessionApi(services: Services) {
       }
       if (
         !input ||
-        !['claude', 'codex'].includes(input.provider) ||
-        typeof input.id !== 'string' ||
-        !uuid.test(input.id) ||
+        !isProvider(input.provider) ||
+        !validSessionId(input.provider, input.id) ||
         (!rename && !remove && !actions.has(input.action ?? 'open'))
       )
         return json(res, 400, { error: 'Invalid session or action' })
@@ -157,14 +157,34 @@ export function sessionApi(services: Services) {
           return json(res, 409, { error: 'The session changed. Review it and confirm deletion again.' })
         const blocked = launches.deletionBlockReason(identity(session))
         if (blocked) return json(res, 409, { error: blocked })
-        deleting.add(key)
+        // opencode also deletes the session's subagents, including hidden ones, so each must be idle too.
+        let children: string[]
         try {
+          children = catalog.deletedWith(session)
+        } catch (e) {
+          return json(res, 409, {
+            error:
+              'Delete is blocked because the subagent sessions could not be checked. ' +
+              (e instanceof Error ? e.message : String(e))
+          })
+        }
+        const keys = [key, ...children.map((id) => session.provider + '/' + id)]
+        if (keys.some((k) => deleting.has(k))) return json(res, 409, inProgress)
+        for (const id of children) {
+          const reason = launches.deletionBlockReason({ ...identity(session), sessionId: id })
+          if (reason) return json(res, 409, { error: 'Subagent session ' + id + ' is in use. ' + reason })
+        }
+        // Hold every affected session, so none can open between these checks and the deletion.
+        for (const k of keys) deleting.add(k)
+        try {
+          // The catalog drops the deleted rows before their locks are released.
           await catalog.deleteSession(
             session,
-            session.provider === 'codex' ? services.cli('codex') : undefined
+            session.provider === 'claude' ? undefined : services.cli(session.provider),
+            children
           )
         } finally {
-          deleting.delete(key)
+          for (const k of keys) deleting.delete(k)
         }
         return json(res, 200, { deleted: true })
       }

@@ -10,8 +10,17 @@ import { loadDirectories, storeDirectory } from './directories.ts'
 import { loadForkParents, resolveLineage } from './forest.ts'
 import { scanClaude } from './providers/claude/scan.ts'
 import { scanCodex } from './providers/codex/db.ts'
+import { scanOpencode, sessionDescendants, sessionRecorded } from './providers/opencode/scan.ts'
 
-export type ScanPaths = { claude: string; codex: string; cache: string; state?: string; legacyCache?: string }
+// opencode is the path of its SQLite database.
+export type ScanPaths = {
+  claude: string
+  codex: string
+  opencode?: string
+  cache: string
+  state?: string
+  legacyCache?: string
+}
 export type Inventory = { sessions: Session[]; errors: string[]; scannedAt: number }
 // A directory's project is the main worktree of its Git repository, or the directory itself outside one.
 // The scan and New use this one rule, so a new session's first tab matches its later dashboard group.
@@ -72,13 +81,15 @@ export async function scanInventory(paths: ScanPaths): Promise<Inventory> {
       if (previous !== root) remember.run(cwd, root)
       return root
     }
+    const names = ['Claude', 'Codex', 'opencode']
     const providers = await Promise.allSettled([
       scanClaude(paths.claude, db, errors),
-      scanCodex(paths.codex, errors)
+      scanCodex(paths.codex, errors),
+      paths.opencode ? scanOpencode(paths.opencode, errors) : []
     ])
     for (const [i, provider] of providers.entries()) {
       if (provider.status === 'rejected') {
-        errors.push((i === 0 ? 'Claude' : 'Codex') + ': ' + String(provider.reason))
+        errors.push(names[i] + ': ' + String(provider.reason))
         continue
       }
       for (const { originalRoot, ...row } of provider.value) {
@@ -157,13 +168,28 @@ export class Catalog {
   projectFor(directory: string) {
     return projectRoot(directory).root
   }
-  async deleteSession(session: Session, codexCli?: string) {
-    await deleteLocalSession(session, this.paths, codexCli)
-    // An older scan may already be in flight. Evict its stale row before allowing another action.
+  // Other sessions the provider removes along with this one.
+  deletedWith(session: Session): string[] {
+    if (session.provider !== 'opencode') return []
+    if (!this.paths.opencode) throw Error('The opencode database is unavailable.')
+    return sessionDescendants(this.paths.opencode, session.id)
+  }
+  async deleteSession(session: Session, cli?: string, alongWith: string[] = []) {
+    await deleteLocalSession(session, this.paths, cli)
+    // opencode confirms only the selected session. A descendant it left behind stays listed.
+    const gone = new Set([session.id])
+    for (const id of alongWith) {
+      try {
+        if (this.paths.opencode && !sessionRecorded(this.paths.opencode, id)) gone.add(id)
+      } catch {
+        /* the next scan shows whether it remains */
+      }
+    }
+    // An older scan may already be in flight. Evict its stale rows before allowing another action.
     await this.pending?.catch(() => {})
     if (this.last)
       this.last.sessions = this.last.sessions.filter(
-        (s) => s.provider !== session.provider || s.id !== session.id
+        (s) => s.provider !== session.provider || !gone.has(s.id)
       )
   }
   setAlias(session: Session, alias: string) {

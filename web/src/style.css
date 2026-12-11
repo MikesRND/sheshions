@@ -391,7 +391,7 @@ header p {
   width: 170px;
 }
 .sessions .col-provider {
-  width: 84px;
+  width: 92px;
 }
 .sessions .col-status {
   width: 140px;
@@ -568,13 +568,13 @@ thead + tbody > tr:first-child > * {
   white-space: nowrap;
 }
 .provider {
-  width: 51px;
+  min-width: 51px;
   flex: none;
   text-align: center;
   font-size: 11px;
   font-weight: 640;
   border-radius: 4px;
-  padding: 4px;
+  padding: 4px 6px;
 }
 .claude {
   background: #f7e9df;
@@ -583,6 +583,10 @@ thead + tbody > tr:first-child > * {
 .codex {
   background: #e2eded;
   color: #265757;
+}
+.opencode {
+  background: #e7e8f3;
+  color: #3e4473;
 }
 .status {
   color: #375a48;
@@ -717,7 +721,7 @@ footer {
     width: 96px;
   }
   .sessions .col-provider {
-    width: 76px;
+    width: 88px;
   }
   .group-new .wide {
     display: none;

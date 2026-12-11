@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { aliasMaxLength, type Provider, type SessionRow } from '../../shared/model.ts'
+import {
+  aliasMaxLength,
+  type Provider,
+  providerNames,
+  providers,
+  type SessionRow
+} from '../../shared/model.ts'
 
 type LaunchRequest = {
   provider: Provider
@@ -94,8 +100,7 @@ export function NewSession({
       <h2 id="new-session-title">{parent ? 'Fork session' : 'New session'}</h2>
       {parent && (
         <p>
-          Fork from <strong>{parent.alias ?? parent.title}</strong> (
-          {parent.provider === 'claude' ? 'Claude' : 'Codex'}).
+          Fork from <strong>{parent.alias ?? parent.title}</strong> ({providerNames[parent.provider]}).
         </p>
       )}
       <form
@@ -115,8 +120,11 @@ export function NewSession({
               value={provider}
               onChange={(e) => setProvider(e.target.value as Provider)}
             >
-              <option value="claude">Claude</option>
-              <option value="codex">Codex</option>
+              {providers.map((p) => (
+                <option key={p} value={p}>
+                  {providerNames[p]}
+                </option>
+              ))}
             </select>
           </label>
         )}

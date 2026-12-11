@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react'
-import type { SessionRow } from '../../shared/model.ts'
+import { providerNames, type SessionRow } from '../../shared/model.ts'
 
 export function DeleteSession({
   session,
@@ -24,7 +24,7 @@ export function DeleteSession({
         : reserved
           ? 'Resolve the active launch before deleting this session.'
           : ''
-  const provider = session.provider === 'claude' ? 'Claude' : 'Codex'
+  const provider = providerNames[session.provider]
 
   async function remove() {
     if (!confirmation || busy) return
@@ -58,7 +58,8 @@ export function DeleteSession({
         <>
           <p>
             Permanently delete the {provider} session <strong>{confirmation.title}</strong> ({session.id})?
-            This cannot be undone.
+            {session.provider === 'opencode' && ' opencode also deletes its subagent sessions.'} This cannot
+            be undone.
           </p>
           <button type="button" ref={focusCancel} disabled={busy} onClick={() => setConfirmation(undefined)}>
             Cancel

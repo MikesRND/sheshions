@@ -1,4 +1,10 @@
-export type Provider = 'claude' | 'codex'
+export type Provider = 'claude' | 'codex' | 'opencode'
+export const providers: readonly Provider[] = ['claude', 'codex', 'opencode']
+export const providerNames: Record<Provider, string> = {
+  claude: 'Claude',
+  codex: 'Codex',
+  opencode: 'opencode'
+}
 export type RegistrationEvidence = { path: string; modifiedAt: number; scope: string }
 export type Presence = { state: 'absent' | 'running' | 'unknown'; evidence: RegistrationEvidence[] }
 export type Lineage = {
@@ -48,3 +54,11 @@ export type SessionList = {
 }
 export const aliasMaxLength = 160
 export const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
+// opencode IDs are "ses_", 12 hex digits of time and 14 random base62 characters.
+export const opencodeId = /^ses_[a-f0-9]{12}[a-zA-Z0-9]{14}$/
+export function isProvider(value: unknown): value is Provider {
+  return typeof value === 'string' && (providers as readonly string[]).includes(value)
+}
+export function validSessionId(provider: Provider, id: unknown): id is string {
+  return typeof id === 'string' && (provider === 'opencode' ? opencodeId : uuid).test(id)
+}
