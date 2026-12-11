@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -13,7 +14,7 @@ import {
 } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { duplexPair } from 'node:stream'
 import { text } from 'node:stream/consumers'
@@ -1050,38 +1051,64 @@ test('a partly failed opencode deletion drops the subagent it removed and keeps 
   }
 })
 
-test('sessions an opencode deletion cannot confirm stay unavailable until a later scan lists them', async () => {
-  const f = fixture()
-  addSibling(f)
-  const aside = f.sql + '.aside'
-  const d = await deletion(f, {
-    // The CLI fails partway and leaves a database that cannot be read back.
-    script: `${removeAgent(f)}
-require('node:fs').renameSync(${JSON.stringify(f.sql)}, ${JSON.stringify(aside)})
-require('node:fs').writeFileSync(${JSON.stringify(f.sql)}, 'not a database')
+test('sessions an opencode deletion cannot confirm stay unavailable until a later scan lists them', async (t) => {
+  const failures = [
+    {
+      name: 'unreadable database',
+      // The CLI fails partway and leaves a database that cannot be read back.
+      script: (
+        f: ReturnType<typeof fixture>
+      ) => `require('node:fs').renameSync(${JSON.stringify(f.sql)}, ${JSON.stringify(f.sql + '.aside')})
+require('node:fs').writeFileSync(${JSON.stringify(f.sql)}, 'not a database')`,
+      restore: (f: ReturnType<typeof fixture>) => renameSync(f.sql + '.aside', f.sql)
+    },
+    {
+      name: 'unreachable database',
+      // The database still exists, but the dashboard cannot reach its directory.
+      script: (f: ReturnType<typeof fixture>) =>
+        `require('node:fs').chmodSync(${JSON.stringify(dirname(f.sql))}, 0)`,
+      restore: (f: ReturnType<typeof fixture>) => chmodSync(dirname(f.sql), 0o755)
+    }
+  ]
+  for (const failure of failures) {
+    if (failure.name === 'unreachable database' && process.getuid?.() === 0) {
+      t.diagnostic('root ignores directory permissions, so the unreachable case is skipped')
+      continue
+    }
+    const f = fixture()
+    addSibling(f)
+    const d = await deletion(f, {
+      script: `${removeAgent(f)}
+${failure.script(f)}
 console.error('Error: disk I/O error')
 process.exit(1)`
-  })
-  try {
-    const failed = await d.remove(ids.root)
-    assert.match(failed.value.error, /disk I\/O error/)
-    assert.deepEqual(failed.value.results, {
-      [ids.root]: 'unknown',
-      [ids.agent]: 'unknown',
-      [sibling]: 'unknown'
     })
-    for (const id of [ids.root, ids.agent, sibling]) {
-      const refused = await open(d, id)
-      assert.deepEqual([refused.status, refused.value.error], unavailable, id)
+    try {
+      const failed = await d.remove(ids.root)
+      assert.match(failed.value.error, /disk I\/O error/, failure.name)
+      assert.deepEqual(
+        failed.value.results,
+        { [ids.root]: 'unknown', [ids.agent]: 'unknown', [sibling]: 'unknown' },
+        failure.name
+      )
+      for (const id of [ids.root, ids.agent, sibling]) {
+        const refused = await open(d, id)
+        assert.deepEqual([refused.status, refused.value.error], unavailable, failure.name + ' ' + id)
+      }
+      assert.deepEqual(d.launched, [])
+      failure.restore(f)
+      await d.catalog.refresh()
+      assert.equal((await open(d, sibling)).status, 200, failure.name)
+      assert.equal((await open(d, ids.agent)).status, 404, failure.name)
+    } finally {
+      try {
+        chmodSync(dirname(f.sql), 0o755)
+      } catch {
+        /* already restored */
+      }
+      d.store.db.close()
+      f.close()
     }
-    assert.deepEqual(d.launched, [])
-    renameSync(aside, f.sql)
-    await d.catalog.refresh()
-    assert.equal((await open(d, sibling)).status, 200)
-    assert.equal((await open(d, ids.agent)).status, 404)
-  } finally {
-    d.store.db.close()
-    f.close()
   }
 })
 

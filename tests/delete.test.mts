@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -133,11 +134,8 @@ test('Codex deletion reads the thread back whether or not the CLI succeeds', asy
   assert.match(refused.error ?? '', /Thread busy/)
   assert.deepEqual(refused.results, { [kept]: 'present' })
   assert.ok(f.catalog.find('codex', kept))
-  // A zero exit that leaves the thread behind is a failure.
-  assert.deepEqual(await attempt(kept, ''), {
-    results: { [kept]: 'present' },
-    error: 'Codex did not delete the session.'
-  })
+  // A zero exit that leaves the thread behind reads back as present. The API reports it as a failure.
+  assert.deepEqual(await attempt(kept, ''), { results: { [kept]: 'present' }, error: undefined })
   assert.ok(f.catalog.find('codex', kept))
   const remove = `new (require('node:sqlite').DatabaseSync)(${JSON.stringify(state)}).prepare('DELETE FROM threads WHERE id=?').run(process.argv[5])`
   assert.deepEqual(await attempt(kept, remove), { results: { [kept]: 'removed' }, error: undefined })
@@ -149,4 +147,22 @@ test('Codex deletion reads the thread back whether or not the CLI succeeds', asy
   )
   assert.deepEqual(unreadable.results, { [other]: 'unknown' })
   assert.equal(f.catalog.find('codex', other), undefined)
+})
+
+test('a Claude transcript the dashboard cannot reach after a failed delete is unknown, not removed', async (t) => {
+  if (process.getuid?.() === 0) return t.skip('root ignores directory permissions')
+  const f = fixture()
+  t.after(() => {
+    chmodSync(f.bucket, 0o700)
+    rmSync(f.root, { recursive: true, force: true })
+  })
+  await f.catalog.refresh()
+  const selected = f.catalog.find('claude', parent)!
+  chmodSync(f.bucket, 0)
+  const settled = await f.catalog.deleteSession(selected)
+  assert.ok(settled.error)
+  assert.deepEqual(settled.results, { [parent]: 'unknown' })
+  assert.equal(f.catalog.find('claude', parent), undefined)
+  chmodSync(f.bucket, 0o700)
+  assert.equal(existsSync(f.file(f.bucket, parent)), true)
 })

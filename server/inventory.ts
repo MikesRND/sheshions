@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, statSync } from 'node:fs'
+import { lstatSync, statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
-import { providerNames, type Session } from '../shared/model.ts'
+import type { Session } from '../shared/model.ts'
 import { loadAliases, storeAlias } from './aliases.ts'
 import { deleteLocalSession } from './delete.ts'
 import { loadDirectories, storeDirectory } from './directories.ts'
@@ -189,8 +189,6 @@ export class Catalog {
     }
     // The provider can remove some of these sessions and still fail, so read each one back either way.
     const results = new Map([session.id, ...alongWith].map((id) => [id, this.outcome(session, id)]))
-    if (!error && results.get(session.id) === 'present')
-      error = providerNames[session.provider] + ' did not delete the session.'
     // An older scan may already be in flight. Evict its stale rows before allowing another action. A session
     // that is gone or unconfirmed stays unavailable until a later scan lists it again.
     await this.pending?.catch(() => {})
@@ -209,7 +207,9 @@ export class Catalog {
         if (!this.paths.opencode) return 'unknown'
         present = sessionRecorded(this.paths.opencode, id)
       } else if (session.provider === 'codex') present = threadRecorded(this.paths.codex, id)
-      else if (session.transcriptPath) present = existsSync(session.transcriptPath)
+      // Only a missing transcript is gone. A path this cannot reach throws, so its result is unknown.
+      else if (session.transcriptPath)
+        present = !!lstatSync(session.transcriptPath, { throwIfNoEntry: false })
       else return 'unknown'
       return present ? 'present' : 'removed'
     } catch {

@@ -187,8 +187,18 @@ export function sessionApi(services: Services) {
         } finally {
           for (const k of keys) deleting.delete(k)
         }
+        // Only a selected session read back as removed is deleted. The provider's own error comes first.
         const { results, error } = deletion
-        if (error !== undefined) return json(res, 400, { error, results })
+        const provider = providerNames[session.provider]
+        const root = results[session.id]
+        const failure =
+          error ??
+          (root === 'present'
+            ? provider + ' did not delete the session.'
+            : root !== 'removed'
+              ? 'Could not confirm that ' + provider + ' deleted the session. Refresh the list.'
+              : undefined)
+        if (failure !== undefined) return json(res, 400, { error: failure, results })
         return json(res, 200, { deleted: true, results })
       }
       if (rename) {

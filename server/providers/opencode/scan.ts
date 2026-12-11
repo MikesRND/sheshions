@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { DiscoveredSession, Lineage } from '../../../shared/model.ts'
@@ -93,9 +93,10 @@ function sessionTables(db: DatabaseSync) {
   return { v1: v1.size ? v1 : undefined, v2: v2.size ? v2 : undefined, ...progress }
 }
 
-// A session the dashboard lists: its session_v2 row, or an opencode 1 row not yet copied.
+// A session the dashboard lists: its session_v2 row, or an opencode 1 row not yet copied. Only a missing
+// database means none is recorded. One this cannot reach throws.
 export function sessionRecorded(database: string, id: string) {
-  if (!existsSync(database)) return false
+  if (!statSync(database, { throwIfNoEntry: false })) return false
   const db = open(database)
   try {
     const { v1, v2, pending, doubt } = sessionTables(db)
