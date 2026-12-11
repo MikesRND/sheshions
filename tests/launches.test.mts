@@ -310,7 +310,8 @@ test('only the shim sees the project path; title and bootstrap arguments survive
   const args = terminalArgs(target, target.sessionId, 'Ubuntu', '/usr/bin/node', '/opt/a b/shim.ts')
   assert.equal(args.includes(target.cwd), false)
   assert.ok(args.every((arg) => !arg.includes(';') && !arg.includes('"')))
-  assert.equal(args[4], 'example one 11111111')
+  // The tab shows the folder name, but never the full working directory.
+  assert.equal(args[4], 'project with spaces:example one 11111111')
   assert.equal(args[10], '~')
   assert.throws(() => terminalArgs(target, target.sessionId, 'bad;distro', '/node', '/shim'))
 })

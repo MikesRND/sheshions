@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import test from 'node:test'
 import { runShim, targetForShim, terminalArgs } from '../server/launcher.ts'
 import type { NewTarget, ShimRequest, Target } from '../server/launches.ts'
@@ -99,6 +99,29 @@ test('the recovery shim passes Claude one literal transcript path in the confirm
   }
 })
 
+test('terminal tabs prefix the dashboard project folder and keep the session ID suffix', () => {
+  const token = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+  const base: Target = {
+    provider: 'claude',
+    sessionId: '0498368a-93ff-4abf-a80d-ef6aa9a2ea3b',
+    cwd: '/home/user/sheshions/web',
+    cli: '/usr/bin/claude',
+    title: 'Review: plan; v2'
+  }
+  const title = (change: Partial<Target>) =>
+    terminalArgs({ ...base, ...change }, token, 'Ubuntu', '/usr/bin/node', '/opt/sheshions/main.ts')[4]
+  // A session in a subdirectory uses its dashboard project, not the directory it runs in.
+  assert.equal(title({ folder: 'sheshions' }), 'sheshions:Review plan v2 a9a2ea3b')
+  // A launch without a recorded project falls back to the working directory's name.
+  assert.equal(title({}), 'web:Review plan v2 a9a2ea3b')
+  assert.equal(title({ cwd: '/' }), 'Review plan v2 a9a2ea3b')
+  assert.equal(title({ folder: '-my:repo; x', title: ' ; ' }), 'my repo x:claude a9a2ea3b')
+  assert.equal(
+    title({ folder: 'f'.repeat(40), title: 't'.repeat(80) }),
+    'f'.repeat(24) + ':' + 't'.repeat(64) + ' a9a2ea3b'
+  )
+})
+
 test('new sessions spawn the fresh CLI once in the selected directory and preserve request identity across restart', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'new ; with spaces '))
   const path = join(dir, 'app.sqlite')
@@ -128,7 +151,8 @@ test('new sessions spawn the fresh CLI once in the selected directory and preser
       const token = store.newSession(target)
       const args = terminalArgs(target, token, 'Ubuntu', '/usr/bin/node', '/opt/sheshions/main.ts')
       assert.ok(args.every((arg) => !arg.includes(';') && !arg.includes(dir)))
-      assert.match(args[4], /^project title [a-c]{8}$/)
+      const suffix = (provider === 'claude' ? sessionId : requestId).slice(-8)
+      assert.equal(args[4], 'new with spaces ' + basename(dir).slice(-6) + ':project title ' + suffix)
       const transport = async (_socket: string, req: ShimRequest) => {
         const reply = store.report(req)
         return { granted: reply.granted, target: reply.target && targetForShim(reply.target) }
@@ -170,7 +194,7 @@ test('a named Claude session passes its literal name privately as one CLI option
     }
     const token = f.store.newSession(target)
     const args = terminalArgs(target, token, 'Ubuntu', '/usr/bin/node', '/opt/sheshions/main.ts')
-    assert.equal(args[4], 'Release caf Q4 aaaaaaaa')
+    assert.equal(args[4], basename(target.cwd) + ':Release caf Q4 aaaaaaaa')
     writeFileSync(target.cli, '#!/bin/sh\nprintf "%s\\n" "$@" > named\n', { mode: 0o700 })
     await runShim('', token, f.transport)
     assert.deepEqual(readFileSync(join(target.cwd, 'named'), 'utf8').trimEnd().split('\n'), [

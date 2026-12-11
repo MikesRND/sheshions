@@ -3,11 +3,12 @@ import { execFileSync } from 'node:child_process'
 import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { duplexPair } from 'node:stream'
 import { text } from 'node:stream/consumers'
 import test from 'node:test'
 import { sessionApi } from '../server/api.ts'
+import { projectRoot } from '../server/inventory.ts'
 import type { NewTarget, Observation, Target } from '../server/launches.ts'
 import { Launches, observeSessions } from '../server/launches.ts'
 import { identify } from '../server/providers/claude/live.ts'
@@ -68,7 +69,8 @@ function setup(
           remembered.push([session, path])
         },
         refresh: async () => ({ sessions: rows, errors: [], scannedAt: 1000 }),
-        find: (p, id) => rows.find((s) => s.provider === p && s.id === id)
+        find: (p, id) => rows.find((s) => s.provider === p && s.id === id),
+        projectFor: (directory) => projectRoot(directory).root
       },
       cli: (name) => '/usr/bin/' + name,
       launch(t, token) {
@@ -221,6 +223,23 @@ test('a pending Delete excludes conflicting actions and releases the session aft
   assert.equal(calls, 2)
 })
 
+test('a directory resolves to its repository root, and to itself outside a repository', () => {
+  const home = mkdtempSync(join(tmpdir(), 'sheshions-roots-'))
+  try {
+    const repo = join(home, 'src', 'new-repo')
+    mkdirSync(join(repo, 'web'), { recursive: true })
+    mkdirSync(join(home, 'notes'))
+    execFileSync('git', ['init', '-q', repo])
+    assert.deepEqual(projectRoot(join(repo, 'web')), { root: repo, verified: true })
+    assert.deepEqual(projectRoot(repo), { root: repo, verified: true })
+    // A plain directory is its own project, even inside another listed project.
+    assert.deepEqual(projectRoot(join(home, 'notes')), { root: join(home, 'notes'), verified: true })
+    assert.equal(projectRoot(join(home, 'missing')).verified, false)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test('New coalesces repeated submissions and waits for provider records before listing sessions', async () => {
   const f = setup()
   const directory = mkdtempSync(join(tmpdir(), 'sheshions ; project '))
@@ -236,6 +255,10 @@ test('New coalesces repeated submissions and waits for provider records before l
       assert.equal(f.newTargets.length, i + 1)
       assert.equal(f.newTargets[i].cwd, directory)
       assert.equal(f.newTargets[i].cli, '/usr/bin/' + provider)
+      // The fixture lists the parent directory as a project. The new directory is not in its repository,
+      // so the tab shows the new directory's own name, as the next scan will.
+      assert.equal(f.newTargets[i].folder, basename(directory))
+      assert.equal(f.newTargets[i].title, provider === 'claude' ? 'Claude' : 'Codex')
       if (provider === 'claude') {
         assert.match(first.value.sessionId, uuid)
         assert.notEqual(first.value.sessionId, id)
@@ -459,7 +482,14 @@ test('the list and Open share provider-scoped IDs and server-resolved launch arg
     assert.equal(first.status, 200)
     assert.equal(second.status, 200)
     assert.deepEqual(f.targets, [
-      { provider: 'codex', sessionId: id, cwd: tmpdir(), title: 'Second provider', cli: '/usr/bin/codex' }
+      {
+        provider: 'codex',
+        sessionId: id,
+        cwd: tmpdir(),
+        title: 'Second provider',
+        folder: basename(tmpdir()),
+        cli: '/usr/bin/codex'
+      }
     ])
     assert.equal(
       (await f.request('POST', '/api/open', { ...input, id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' })).status,
