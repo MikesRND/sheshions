@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -12,14 +14,15 @@ import {
 } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { duplexPair } from 'node:stream'
 import { text } from 'node:stream/consumers'
 import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { sessionApi } from '../server/api.ts'
 import { deleteLocalSession, deleteRevision } from '../server/delete.ts'
-import { Catalog, scanInventory } from '../server/inventory.ts'
+import { Catalog, type Inventory, type ScanPaths, scanInventory } from '../server/inventory.ts'
 import { environmentForCli, runShim, targetForShim, terminalArgs } from '../server/launcher.ts'
 import type { NewTarget, Observation, ShimRequest, Target } from '../server/launches.ts'
 import { Launches } from '../server/launches.ts'
@@ -899,10 +902,16 @@ async function request(app: ReturnType<typeof createServer>, path: string, data:
 }
 
 // The dashboard's own catalog and API, with an opencode CLI that removes the session and, unless told
-// otherwise, its descendants.
+// otherwise, its descendants. A script replaces what the CLI does after recording the call.
 async function deletion(
   f: ReturnType<typeof fixture>,
-  options: { keepChildren?: boolean; cached?: boolean; table?: string } = {}
+  options: {
+    keepChildren?: boolean
+    cached?: boolean
+    table?: string
+    script?: string
+    scan?: (paths: ScanPaths) => Promise<Inventory>
+  } = {}
 ) {
   const cli = join(f.dir, 'opencode-delete')
   const table = options.table ?? 'session'
@@ -912,14 +921,17 @@ async function deletion(
     `#!/usr/bin/env node
 const id = process.argv[4]
 require('node:fs').appendFileSync(${JSON.stringify(calls)}, id + '\\n')
-const sql = ${JSON.stringify(!!options.keepChildren)}
+${
+  options.script ??
+  `const sql = ${JSON.stringify(!!options.keepChildren)}
   ? 'DELETE FROM ${table} WHERE id=?'
   : 'WITH RECURSIVE t(id) AS (SELECT ? UNION SELECT s.id FROM ${table} s JOIN t ON s.parent_id=t.id) DELETE FROM ${table} WHERE id IN (SELECT id FROM t)'
-new (require('node:sqlite').DatabaseSync)(${JSON.stringify(f.sql)}).prepare(sql).run(id)
+new (require('node:sqlite').DatabaseSync)(${JSON.stringify(f.sql)}).prepare(sql).run(id)`
+}
 `,
     { mode: 0o700 }
   )
-  const catalog = new Catalog(f.paths)
+  const catalog = new Catalog(f.paths, options.scan)
   const snapshot = await catalog.refresh()
   // Keep serving the first scan, as if the database changed after the dashboard read it.
   if (options.cached) catalog.refresh = async () => snapshot
@@ -944,6 +956,7 @@ new (require('node:sqlite').DatabaseSync)(${JSON.stringify(f.sql)}).prepare(sql)
     post,
     launched,
     store,
+    catalog,
     remove(id: string) {
       const revision = deleteRevision(catalog.find('opencode', id)!)
       return post('/api/delete', { provider: 'opencode', id, confirm: true, revision })
@@ -957,7 +970,17 @@ test('opencode deletion drops the subagents it removed and keeps any it left beh
     const f = fixture()
     const d = await deletion(f, { keepChildren })
     try {
-      assert.equal((await d.remove(ids.root)).status, 200)
+      const deleted = await d.remove(ids.root)
+      assert.deepEqual(
+        [deleted.status, deleted.value],
+        [
+          200,
+          {
+            deleted: true,
+            results: { [ids.root]: 'removed', [ids.agent]: keepChildren ? 'present' : 'removed' }
+          }
+        ]
+      )
       assert.deepEqual(d.invoked(), [ids.root])
       // Another tab opens the subagent before the list refreshes.
       const opened = await d.post('/api/open', { provider: 'opencode', id: ids.agent })
@@ -974,6 +997,172 @@ test('opencode deletion drops the subagents it removed and keeps any it left beh
       d.store.db.close()
       f.close()
     }
+  }
+})
+
+// A second subagent of the root session, beside ids.agent.
+const sibling = 'ses_d9a4da1a7ffeSiblingAgent01'
+function addSibling(f: ReturnType<typeof fixture>) {
+  const db = new DatabaseSync(f.sql)
+  db.prepare('INSERT INTO session VALUES (?,?,NULL,?,?,?,?,?,?,?,?,NULL)').run(
+    sibling,
+    'p1',
+    ids.root,
+    'slug',
+    f.repo,
+    '',
+    'Child session - 2026-12-11T15:31:00.000Z',
+    '1.19.6',
+    3300,
+    3400
+  )
+  db.close()
+}
+// A CLI step that removes one subagent, as opencode does before it fails partway.
+const removeAgent = (f: ReturnType<typeof fixture>) =>
+  `new (require('node:sqlite').DatabaseSync)(${JSON.stringify(f.sql)}).prepare('DELETE FROM session WHERE id=?').run(${JSON.stringify(ids.agent)})`
+const open = (d: Awaited<ReturnType<typeof deletion>>, id: string) =>
+  d.post('/api/open', { provider: 'opencode', id })
+const unavailable = [404, 'Session unavailable. Refresh the list.']
+
+test('a partly failed opencode deletion drops the subagent it removed and keeps the survivors available', async () => {
+  const f = fixture()
+  addSibling(f)
+  const d = await deletion(f, {
+    script: removeAgent(f) + "\nconsole.error('Error: database is locked')\nprocess.exit(1)"
+  })
+  try {
+    const failed = await d.remove(ids.root)
+    assert.equal(failed.status, 400)
+    assert.deepEqual(failed.value, {
+      error: 'opencode could not delete the session. Error: database is locked',
+      results: { [ids.root]: 'present', [ids.agent]: 'removed', [sibling]: 'present' }
+    })
+    // Another tab acts before the list refreshes.
+    const gone = await open(d, ids.agent)
+    assert.deepEqual([gone.status, gone.value.error], unavailable)
+    for (const id of [ids.root, sibling]) assert.equal((await open(d, id)).status, 200)
+    assert.deepEqual(d.launched, [ids.root, sibling])
+    const listed = new Set((await d.catalog.refresh()).sessions.map((s) => s.id))
+    assert.deepEqual([listed.has(ids.root), listed.has(sibling), listed.has(ids.agent)], [true, true, false])
+  } finally {
+    d.store.db.close()
+    f.close()
+  }
+})
+
+test('sessions an opencode deletion cannot confirm stay unavailable until a later scan lists them', async (t) => {
+  const failures = [
+    {
+      name: 'unreadable database',
+      // The CLI fails partway and leaves a database that cannot be read back.
+      script: (
+        f: ReturnType<typeof fixture>
+      ) => `require('node:fs').renameSync(${JSON.stringify(f.sql)}, ${JSON.stringify(f.sql + '.aside')})
+require('node:fs').writeFileSync(${JSON.stringify(f.sql)}, 'not a database')`,
+      restore: (f: ReturnType<typeof fixture>) => renameSync(f.sql + '.aside', f.sql)
+    },
+    {
+      name: 'unreachable database',
+      // The database still exists, but the dashboard cannot reach its directory.
+      script: (f: ReturnType<typeof fixture>) =>
+        `require('node:fs').chmodSync(${JSON.stringify(dirname(f.sql))}, 0)`,
+      restore: (f: ReturnType<typeof fixture>) => chmodSync(dirname(f.sql), 0o755)
+    }
+  ]
+  for (const failure of failures) {
+    if (failure.name === 'unreachable database' && process.getuid?.() === 0) {
+      t.diagnostic('root ignores directory permissions, so the unreachable case is skipped')
+      continue
+    }
+    const f = fixture()
+    addSibling(f)
+    const d = await deletion(f, {
+      script: `${removeAgent(f)}
+${failure.script(f)}
+console.error('Error: disk I/O error')
+process.exit(1)`
+    })
+    try {
+      const failed = await d.remove(ids.root)
+      assert.match(failed.value.error, /disk I\/O error/, failure.name)
+      assert.deepEqual(
+        failed.value.results,
+        { [ids.root]: 'unknown', [ids.agent]: 'unknown', [sibling]: 'unknown' },
+        failure.name
+      )
+      for (const id of [ids.root, ids.agent, sibling]) {
+        const refused = await open(d, id)
+        assert.deepEqual([refused.status, refused.value.error], unavailable, failure.name + ' ' + id)
+      }
+      assert.deepEqual(d.launched, [])
+      failure.restore(f)
+      await d.catalog.refresh()
+      assert.equal((await open(d, sibling)).status, 200, failure.name)
+      assert.equal((await open(d, ids.agent)).status, 404, failure.name)
+    } finally {
+      try {
+        chmodSync(dirname(f.sql), 0o755)
+      } catch {
+        /* already restored */
+      }
+      d.store.db.close()
+      f.close()
+    }
+  }
+})
+
+test('an opencode deletion evicts what it removed only after a scan already in flight finishes', async () => {
+  const f = fixture()
+  addSibling(f)
+  const started = join(f.dir, 'cli-started')
+  const proceed = join(f.dir, 'cli-proceed')
+  // Scans pass straight through until the test holds one after it has read the database.
+  let hold: { read: () => void; released: Promise<void> } | undefined
+  const scan = async (paths: ScanPaths) => {
+    const snapshot = await scanInventory(paths)
+    if (hold) {
+      hold.read()
+      await hold.released
+    }
+    return snapshot
+  }
+  const d = await deletion(f, {
+    scan,
+    script: `const fs = require('node:fs')
+fs.writeFileSync(${JSON.stringify(started)}, '')
+while (!fs.existsSync(${JSON.stringify(proceed)})) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
+${removeAgent(f)}
+console.error('Error: interrupted')
+process.exit(1)`
+  })
+  try {
+    const response = d.remove(ids.root)
+    for (let i = 0; i < 1000 && !existsSync(started); i++) await delay(10)
+    assert.ok(existsSync(started), 'the delete CLI did not start')
+    let release!: () => void
+    const read = new Promise<void>((done) => {
+      hold = { read: done, released: new Promise((resume) => (release = resume)) }
+    })
+    // This scan reads the subagent before the CLI removes it, and finishes only after the CLI has failed.
+    const stale = d.catalog.refresh()
+    await read
+    writeFileSync(proceed, '')
+    const early = await Promise.race([response.then(() => 'settled'), delay(500).then(() => 'waiting')])
+    assert.equal(early, 'waiting')
+    release()
+    await stale
+    const failed = await response
+    assert.deepEqual(
+      [failed.status, failed.value.results],
+      [400, { [ids.root]: 'present', [ids.agent]: 'removed', [sibling]: 'present' }]
+    )
+    const gone = await open(d, ids.agent)
+    assert.deepEqual([gone.status, gone.value.error], unavailable)
+    assert.equal((await open(d, sibling)).status, 200)
+  } finally {
+    d.store.db.close()
+    f.close()
   }
 })
 
@@ -1147,6 +1336,7 @@ test('the API accepts opencode IDs only for opencode sessions and launches its C
         async deleteSession(s, cli) {
           deleted.push([s.id, cli])
           await gate
+          return { results: { [s.id]: 'removed' } }
         }
       },
       cli: (name) => '/usr/bin/' + name,

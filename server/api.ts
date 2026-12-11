@@ -5,7 +5,7 @@ import type { Provider, Session, SessionList } from '../shared/model.ts'
 import { aliasMaxLength, isProvider, providerNames, uuid, validSessionId } from '../shared/model.ts'
 import { deleteRevision } from './delete.ts'
 import { body } from './http.ts'
-import type { Catalog } from './inventory.ts'
+import type { Catalog, Deletion } from './inventory.ts'
 import { directoryExists } from './inventory.ts'
 import type { Action, Launches, LaunchTarget, NewTarget, Target } from './launches.ts'
 
@@ -176,9 +176,10 @@ export function sessionApi(services: Services) {
         }
         // Hold every affected session, so none can open between these checks and the deletion.
         for (const k of keys) deleting.add(k)
+        let deletion: Deletion
         try {
-          // The catalog drops the deleted rows before their locks are released.
-          await catalog.deleteSession(
+          // The catalog settles every affected row, even after a provider failure, before the locks are released.
+          deletion = await catalog.deleteSession(
             session,
             session.provider === 'claude' ? undefined : services.cli(session.provider),
             children
@@ -186,7 +187,19 @@ export function sessionApi(services: Services) {
         } finally {
           for (const k of keys) deleting.delete(k)
         }
-        return json(res, 200, { deleted: true })
+        // Only a selected session read back as removed is deleted. The provider's own error comes first.
+        const { results, error } = deletion
+        const provider = providerNames[session.provider]
+        const root = results[session.id]
+        const failure =
+          error ??
+          (root === 'present'
+            ? provider + ' did not delete the session.'
+            : root !== 'removed'
+              ? 'Could not confirm that ' + provider + ' deleted the session. Refresh the list.'
+              : undefined)
+        if (failure !== undefined) return json(res, 400, { error: failure, results })
+        return json(res, 200, { deleted: true, results })
       }
       if (rename) {
         if (!services.canRename) return json(res, 403, { error: 'Renaming is disabled in read-only mode.' })

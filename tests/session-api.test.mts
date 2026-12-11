@@ -8,7 +8,7 @@ import { duplexPair } from 'node:stream'
 import { text } from 'node:stream/consumers'
 import test from 'node:test'
 import { sessionApi } from '../server/api.ts'
-import { projectRoot } from '../server/inventory.ts'
+import { type DeletionResult, projectRoot } from '../server/inventory.ts'
 import type { NewTarget, Observation, Target } from '../server/launches.ts'
 import { Launches, observeSessions } from '../server/launches.ts'
 import { identify } from '../server/providers/claude/live.ts'
@@ -21,7 +21,7 @@ function setup(
   observe?: Observation,
   canRename = true,
   canLaunch = true,
-  onDelete?: (session: Session) => Promise<void>
+  onDelete?: (session: Session) => Promise<DeletionResult | undefined>
 ) {
   const session: Session = {
     id,
@@ -61,8 +61,9 @@ function setup(
       catalog: {
         deletedWith: () => [],
         async deleteSession(session) {
-          await onDelete?.(session)
-          rows.splice(rows.indexOf(session), 1)
+          const result = (await onDelete?.(session)) ?? 'removed'
+          if (result !== 'present') rows.splice(rows.indexOf(session), 1)
+          return { results: { [session.id]: result } }
         },
         setAlias(session, alias) {
           session.alias = alias || undefined
@@ -223,6 +224,37 @@ test('a pending Delete excludes conflicting actions and releases the session aft
   assert.match((await first).value.error, /Provider unavailable/)
   assert.equal((await remove()).status, 200)
   assert.equal(calls, 2)
+})
+
+test('Delete reports success only when the selected session reads back as removed', async (t) => {
+  let next: DeletionResult = 'present'
+  const f = setup(undefined, true, true, async () => next)
+  t.after(() => f.guards.db.close())
+  async function remove(provider: string) {
+    const listed = (await f.request('GET', '/api/tree')).value.sessions
+    const { deleteRevision } = listed.find((s: Session) => s.provider === provider)
+    const response = await f.request('POST', '/api/delete', {
+      provider,
+      id,
+      confirm: true,
+      revision: deleteRevision
+    })
+    return [response.status, response.value]
+  }
+  assert.deepEqual(await remove('codex'), [
+    400,
+    { error: 'Codex did not delete the session.', results: { [id]: 'present' } }
+  ])
+  next = 'unknown'
+  assert.deepEqual(await remove('codex'), [
+    400,
+    {
+      error: 'Could not confirm that Codex deleted the session. Refresh the list.',
+      results: { [id]: 'unknown' }
+    }
+  ])
+  next = 'removed'
+  assert.deepEqual(await remove('claude'), [200, { deleted: true, results: { [id]: 'removed' } }])
 })
 
 test('a directory resolves to its repository root, and to itself outside a repository', () => {

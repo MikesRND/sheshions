@@ -1,3 +1,4 @@
+import { readdirSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -5,6 +6,33 @@ import type { DiscoveredSession } from '../../../shared/model.ts'
 import { uuid } from '../../../shared/model.ts'
 import { markRunningThreads } from './live.ts'
 import { rolloutParents } from './rollout.ts'
+
+// Codex keeps its threads in the newest state database.
+function newestState(files: string[]) {
+  const names = files.filter((n) => /^state_\d+\.sqlite$/.test(n))
+  names.sort((a, b) => Number(b.slice(6, -7)) - Number(a.slice(6, -7)))
+  return names[0] as string | undefined
+}
+
+// Whether the newest state database still has the thread. A database this cannot read throws.
+export function threadRecorded(home: string, id: string) {
+  let files: string[]
+  try {
+    files = readdirSync(home)
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw e
+  }
+  const name = newestState(files)
+  if (!name) return false
+  const db = new DatabaseSync(join(home, name), { readOnly: true })
+  try {
+    db.exec('PRAGMA busy_timeout=2000')
+    return !!db.prepare('SELECT 1 FROM threads WHERE id=?').get(id)
+  } finally {
+    db.close()
+  }
+}
 
 export async function scanCodex(home: string, errors: string[]): Promise<DiscoveredSession[]> {
   let files: string[]
@@ -14,12 +42,11 @@ export async function scanCodex(home: string, errors: string[]): Promise<Discove
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return []
     throw e
   }
-  const names = files.filter((n) => /^state_\d+\.sqlite$/.test(n))
-  names.sort((a, b) => Number(b.slice(6, -7)) - Number(a.slice(6, -7)))
-  if (!names.length) return []
+  const name = newestState(files)
+  if (!name) return []
   const result: DiscoveredSession[] = []
   const paths = new Map<string, string>()
-  const db = new DatabaseSync(join(home, names[0]), { readOnly: true })
+  const db = new DatabaseSync(join(home, name), { readOnly: true })
   try {
     const columns = new Set(
       db

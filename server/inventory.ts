@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { statSync } from 'node:fs'
+import { lstatSync, statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
@@ -9,7 +9,7 @@ import { deleteLocalSession } from './delete.ts'
 import { loadDirectories, storeDirectory } from './directories.ts'
 import { loadForkParents, resolveLineage } from './forest.ts'
 import { scanClaude } from './providers/claude/scan.ts'
-import { scanCodex } from './providers/codex/db.ts'
+import { scanCodex, threadRecorded } from './providers/codex/db.ts'
 import { scanOpencode, sessionDescendants, sessionRecorded } from './providers/opencode/scan.ts'
 
 // opencode is the path of its SQLite database.
@@ -22,6 +22,9 @@ export type ScanPaths = {
   legacyCache?: string
 }
 export type Inventory = { sessions: Session[]; errors: string[]; scannedAt: number }
+// What a deletion did to each session it covered, read back from the provider. A failed read is unknown.
+export type DeletionResult = 'removed' | 'present' | 'unknown'
+export type Deletion = { results: Record<string, DeletionResult>; error?: string }
 // A directory's project is the main worktree of its Git repository, or the directory itself outside one.
 // The scan and New use this one rule, so a new session's first tab matches its later dashboard group.
 export function projectRoot(cwd: string) {
@@ -146,11 +149,13 @@ export class Catalog {
   private last?: Inventory
   private pending?: Promise<Inventory>
   private paths: ScanPaths
-  constructor(paths: ScanPaths) {
+  private scan: (paths: ScanPaths) => Promise<Inventory>
+  constructor(paths: ScanPaths, scan = scanInWorker) {
     this.paths = paths
+    this.scan = scan
   }
   refresh() {
-    this.pending ??= scanInWorker(this.paths)
+    this.pending ??= this.scan(this.paths)
       .then((snapshot) => {
         if (this.paths.state) loadAliases(this.paths.state, snapshot.sessions)
         this.last = snapshot
@@ -174,23 +179,42 @@ export class Catalog {
     if (!this.paths.opencode) throw Error('The opencode database is unavailable.')
     return sessionDescendants(this.paths.opencode, session.id)
   }
-  async deleteSession(session: Session, cli?: string, alongWith: string[] = []) {
-    await deleteLocalSession(session, this.paths, cli)
-    // opencode confirms only the selected session. A descendant it left behind stays listed.
-    const gone = new Set([session.id])
-    for (const id of alongWith) {
-      try {
-        if (this.paths.opencode && !sessionRecorded(this.paths.opencode, id)) gone.add(id)
-      } catch {
-        /* the next scan shows whether it remains */
-      }
+  // Settles every affected row before the caller releases its locks. The provider's own error is kept.
+  async deleteSession(session: Session, cli?: string, alongWith: string[] = []): Promise<Deletion> {
+    let error: string | undefined
+    try {
+      await deleteLocalSession(session, this.paths, cli)
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e)
     }
-    // An older scan may already be in flight. Evict its stale rows before allowing another action.
+    // The provider can remove some of these sessions and still fail, so read each one back either way.
+    const results = new Map([session.id, ...alongWith].map((id) => [id, this.outcome(session, id)]))
+    // An older scan may already be in flight. Evict its stale rows before allowing another action. A session
+    // that is gone or unconfirmed stays unavailable until a later scan lists it again.
     await this.pending?.catch(() => {})
     if (this.last)
-      this.last.sessions = this.last.sessions.filter(
-        (s) => s.provider !== session.provider || !gone.has(s.id)
-      )
+      this.last.sessions = this.last.sessions.filter((s) => {
+        const result = s.provider === session.provider ? results.get(s.id) : undefined
+        return !result || result === 'present'
+      })
+    return { results: Object.fromEntries(results), error }
+  }
+  // Reads a covered session back from opencode's database, Codex's newest state database or the Claude transcript.
+  private outcome(session: Session, id: string): DeletionResult {
+    try {
+      let present: boolean
+      if (session.provider === 'opencode') {
+        if (!this.paths.opencode) return 'unknown'
+        present = sessionRecorded(this.paths.opencode, id)
+      } else if (session.provider === 'codex') present = threadRecorded(this.paths.codex, id)
+      // Only a missing transcript is gone. A path this cannot reach throws, so its result is unknown.
+      else if (session.transcriptPath)
+        present = !!lstatSync(session.transcriptPath, { throwIfNoEntry: false })
+      else return 'unknown'
+      return present ? 'present' : 'removed'
+    } catch {
+      return 'unknown'
+    }
   }
   setAlias(session: Session, alias: string) {
     if (!this.paths.state) throw Error('Alias storage is unavailable.')
