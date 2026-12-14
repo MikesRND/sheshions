@@ -89,8 +89,8 @@ export function DeleteSession({
           {session.provider === 'opencode' && (
             <p>
               {confirmation.members.length
-                ? "Close this session in opencode first. The dashboard can't tell when an opencode window " +
-                  'switches to this session or one of its subagents, so it may not show them as running.'
+                ? 'Close this session and each listed subagent in opencode before deleting. ' +
+                  "The dashboard can't detect when a window switches to one of them."
                 : "Close this session in opencode first. The dashboard can't tell when an opencode window " +
                   'switches to it, so it may not show it as running.'}
             </p>
