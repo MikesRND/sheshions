@@ -20,10 +20,20 @@ export function transcriptVersion(info: BigIntStats) {
 }
 
 // Bind the confirmation to the displayed copy if two Claude project buckets share an ID.
-export function deleteRevision(s: Session) {
+// Covers the other sessions the deletion removes too, so a confirmation covers no fewer than are deleted.
+export function deleteRevision(s: Session, alongWith: string[] = []) {
   return createHash('sha256')
     .update(
-      JSON.stringify([s.provider, s.id, s.alias, s.title, s.transcriptPath, s.transcriptVersion, s.updatedAt])
+      JSON.stringify([
+        s.provider,
+        s.id,
+        s.alias,
+        s.title,
+        s.transcriptPath,
+        s.transcriptVersion,
+        s.updatedAt,
+        [...alongWith].sort()
+      ])
     )
     .digest('hex')
 }

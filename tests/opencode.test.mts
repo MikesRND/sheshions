@@ -21,7 +21,7 @@ import { text } from 'node:stream/consumers'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { sessionApi } from '../server/api.ts'
-import { deleteLocalSession, deleteRevision } from '../server/delete.ts'
+import { deleteLocalSession } from '../server/delete.ts'
 import { Catalog, type Inventory, type ScanPaths, scanInventory } from '../server/inventory.ts'
 import { environmentForCli, runShim, targetForShim, terminalArgs } from '../server/launcher.ts'
 import type { NewTarget, Observation, ShimRequest, Target } from '../server/launches.ts'
@@ -957,9 +957,11 @@ new (require('node:sqlite').DatabaseSync)(${JSON.stringify(f.sql)}).prepare(sql)
     launched,
     store,
     catalog,
-    remove(id: string) {
-      const revision = deleteRevision(catalog.find('opencode', id)!)
-      return post('/api/delete', { provider: 'opencode', id, confirm: true, revision })
+    // Confirms what the dashboard's scope request named, as the Delete dialog does.
+    async remove(id: string) {
+      const scope = await post('/api/delete-scope', { provider: 'opencode', id })
+      if (scope.status !== 200) return scope
+      return post('/api/delete', { provider: 'opencode', id, confirm: true, revision: scope.value.revision })
     },
     invoked: () => (existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n') : [])
   }
@@ -970,6 +972,11 @@ test('opencode deletion drops the subagents it removed and keeps any it left beh
     const f = fixture()
     const d = await deletion(f, { keepChildren })
     try {
+      // The confirmation names the subagent by the title the scan found.
+      const scope = await d.post('/api/delete-scope', { provider: 'opencode', id: ids.root })
+      assert.deepEqual(scope.value.members, [
+        { id: ids.agent, title: d.catalog.find('opencode', ids.agent)!.title }
+      ])
       const deleted = await d.remove(ids.root)
       assert.deepEqual(
         [deleted.status, deleted.value],
@@ -1374,9 +1381,24 @@ test('the API accepts opencode IDs only for opencode sessions and launches its C
         return response.slice(response.indexOf('\r\n\r\n') + 4)
       })()
     )
-    const revision = tree.sessions[0].deleteRevision
     store.db.exec("UPDATE launches SET record=json_set(record, '$.state', 'ended')")
-    const removal = { provider: 'opencode', id: ids.root, confirm: true, revision }
+    // The confirmation names the subagents opencode would delete too, by title where the list has one.
+    children = [ids.agent]
+    const scope = await post('/api/delete-scope', { provider: 'opencode', id: ids.root })
+    assert.equal(scope.status, 200)
+    assert.deepEqual(scope.value.members, [{ id: ids.agent }])
+    assert.equal(scope.value.title, 'Fix login')
+    const removal = { provider: 'opencode', id: ids.root, confirm: true, revision: scope.value.revision }
+    // A revision that does not cover the subagents, or one that misses a later subagent, is refused.
+    const changed = [409, 'The session changed. Review it and confirm deletion again.']
+    for (const [members, revision] of [
+      [[ids.agent], tree.sessions[0].deleteRevision],
+      [[ids.agent, ids.fork], removal.revision]
+    ] as const) {
+      children = [...members]
+      const refused = await post('/api/delete', { ...removal, revision })
+      assert.deepEqual([refused.status, refused.value.error], changed)
+    }
     // opencode deletes the subagents too, so an open one blocks its parent's deletion.
     children = [ids.agent]
     running.add(ids.agent)

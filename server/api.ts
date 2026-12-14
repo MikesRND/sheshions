@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { basename } from 'node:path'
-import type { Provider, Session, SessionList } from '../shared/model.ts'
+import type { DeleteScope, Provider, Session, SessionList } from '../shared/model.ts'
 import { aliasMaxLength, isProvider, providerNames, uuid, validSessionId } from '../shared/model.ts'
 import { deleteRevision } from './delete.ts'
 import { body } from './http.ts'
@@ -72,9 +72,10 @@ export function sessionApi(services: Services) {
       }
       const rename = req.url === '/api/alias'
       const remove = req.url === '/api/delete'
+      const scope = req.url === '/api/delete-scope'
       const fork = req.url === '/api/fork'
       const create = req.url === '/api/new' || fork
-      if (req.method !== 'POST' || (!create && !rename && !remove && req.url !== '/api/open'))
+      if (req.method !== 'POST' || (!create && !rename && !remove && !scope && req.url !== '/api/open'))
         return json(res, 404, { error: 'Unknown endpoint' })
       if (req.headers.origin !== 'http://' + host || req.headers['x-sheshions'] !== '1')
         return json(res, 403, { error: 'Invalid origin or request header' })
@@ -138,13 +139,13 @@ export function sessionApi(services: Services) {
         !input ||
         !isProvider(input.provider) ||
         !validSessionId(input.provider, input.id) ||
-        (!rename && !remove && !actions.has(input.action ?? 'open'))
+        (!rename && !remove && !scope && !actions.has(input.action ?? 'open'))
       )
         return json(res, 400, { error: 'Invalid session or action' })
       const key = input.provider + '/' + input.id
-      if (remove) {
+      if (remove || scope) {
         if (!services.canDelete) return json(res, 403, { error: 'Deletion is disabled in read-only mode.' })
-        if (input.confirm !== true || typeof input.revision !== 'string')
+        if (remove && (input.confirm !== true || typeof input.revision !== 'string'))
           return json(res, 400, { error: 'Confirm deletion of the selected session.' })
         if (deleting.has(key)) return json(res, 409, inProgress)
         await catalog.refresh()
@@ -152,11 +153,7 @@ export function sessionApi(services: Services) {
       if (deleting.has(key)) return json(res, 409, inProgress)
       const session = catalog.find(input.provider, input.id)
       if (!session) return json(res, 404, { error: 'Session unavailable. Refresh the list.' })
-      if (remove) {
-        if (input.revision !== deleteRevision(session))
-          return json(res, 409, { error: 'The session changed. Review it and confirm deletion again.' })
-        const blocked = launches.deletionBlockReason(identity(session))
-        if (blocked) return json(res, 409, { error: blocked })
+      if (remove || scope) {
         // opencode also deletes the session's subagents, including hidden ones, so each must be idle too.
         let children: string[]
         try {
@@ -168,6 +165,23 @@ export function sessionApi(services: Services) {
               (e instanceof Error ? e.message : String(e))
           })
         }
+        const revision = deleteRevision(session, children)
+        if (scope) {
+          const value: DeleteScope = {
+            title: session.alias ?? session.title,
+            members: children.map((id) => {
+              const member = catalog.find(session.provider, id)
+              return { id, title: member && (member.alias ?? member.title) }
+            }),
+            revision
+          }
+          return json(res, 200, value)
+        }
+        // The confirmation named these sessions. Another subagent since then is a change too.
+        if (input.revision !== revision)
+          return json(res, 409, { error: 'The session changed. Review it and confirm deletion again.' })
+        const blocked = launches.deletionBlockReason(identity(session))
+        if (blocked) return json(res, 409, { error: blocked })
         const keys = [key, ...children.map((id) => session.provider + '/' + id)]
         if (keys.some((k) => deleting.has(k))) return json(res, 409, inProgress)
         for (const id of children) {

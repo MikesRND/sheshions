@@ -346,6 +346,13 @@ header p {
   flex-basis: 100%;
   margin: 0 0 4px;
 }
+.delete-scope {
+  flex-basis: 100%;
+  max-height: 12em;
+  margin: 0 0 4px;
+  padding-left: 1.4em;
+  overflow-y: auto;
+}
 .destructive {
   color: #8d322b;
 }
