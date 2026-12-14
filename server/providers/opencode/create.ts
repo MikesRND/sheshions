@@ -1,60 +1,40 @@
 import { type ChildProcess, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
 import { opencodeId } from '../../../shared/model.ts'
+import { groupAlive } from './group.ts'
 
 // opencode 1 prints "opencode server listening on <url>" and serves its API at the root. opencode 2 prints
 // "server listening on <url>", serves the API under /api and wraps each result in data.
 const listening = /^(opencode )?server listening on (http:\/\/127\.0\.0\.1:\d+)\s*$/
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
-// Signal 0 finds a group while any member remains, but a member that exited stays in the group as a
-// zombie until its parent collects it. Only a member that has not exited still needs stopping.
-function groupAlive(pgid: number) {
-  try {
-    process.kill(-pgid, 0)
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ESRCH') return false
-  }
-  try {
-    for (const pid of readdirSync('/proc')) {
-      if (!/^\d+$/.test(pid)) continue
-      let stat: string
-      try {
-        stat = readFileSync(join('/proc', pid, 'stat'), 'utf8')
-      } catch (e) {
-        const code = (e as NodeJS.ErrnoException).code
-        if (code === 'ENOENT' || code === 'ESRCH') continue // The process exited.
-        return true // A process this cannot read may be a live member.
-      }
-      // After the parenthesized command name come the state, the parent PID and the process group.
-      const [state, , group] = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
-      if (Number(group) === pgid && state !== 'Z' && state !== 'X') return true
-    }
-    return false
-  } catch {
-    return true // Without /proc, signal 0 is the only evidence.
-  }
-}
+// The server leads its own process group so that stopping the group also stops its MCP or LSP helpers.
+// That puts it outside the tab's session, so a closed tab or Ctrl+C ends the shim and not the server. sh
+// starts a watchdog in the group on a pipe whose other end only the shim holds, then becomes the server,
+// so server.pid is opencode's and leads the group. Only the server holds the pipe it announces its address
+// on. When the pipe to the watchdog closes, whether stop() closed it or the shim exited, the watchdog stops
+// the group.
+const watchdog = fileURLToPath(new URL('watchdog.ts', import.meta.url))
+const start = '"$1" "$2" <&3 3<&- >/dev/null 2>&1 &\nshift 2\nexec "$@" 3<&-'
 
 async function stop(server: ChildProcess) {
   const pid = server.pid
   const running = () => server.exitCode === null && server.signalCode === null
-  // The server leads its own process group, which also holds any MCP or LSP children it started.
-  // Wait for that group rather than the pipe: a helper that left the group can hold the pipe open.
+  // The watchdog sends SIGTERM and later SIGKILL. Signalling the group here is only a fallback for a
+  // watchdog that never ran: a SIGTERM could reach it before it ignores SIGTERM.
+  server.stdio[3]?.destroy()
+  // Wait for the group rather than the pipe: a helper that left the group can hold the pipe open.
   if (pid && (running() || groupAlive(pid))) {
-    const signal = (name: NodeJS.Signals) => {
+    const kill = setTimeout(() => {
       try {
-        process.kill(-pid, name)
+        process.kill(-pid, 'SIGKILL')
       } catch {
         /* the group is gone, or the check below reports what remains */
       }
-    }
-    signal('SIGTERM')
-    const kill = setTimeout(() => signal('SIGKILL'), 5000)
+    }, 7000)
     const limit = Date.now() + 10_000
     while ((running() || groupAlive(pid)) && Date.now() < limit) await delay(20)
     clearTimeout(kill)
@@ -77,11 +57,12 @@ export async function prepareSession(
   const username = 'opencode'
   const password = randomBytes(24).toString('base64url')
   const deadline = AbortSignal.timeout(20_000)
-  const server = spawn(cli, ['serve', '--hostname', '127.0.0.1', '--port', '0'], {
+  const serve = [cli, 'serve', '--hostname', '127.0.0.1', '--port', '0']
+  const server = spawn('/bin/sh', ['-c', start, 'sh', process.execPath, watchdog, ...serve], {
     cwd,
     env: { ...env, OPENCODE_SERVER_USERNAME: username, OPENCODE_SERVER_PASSWORD: password },
     detached: true,
-    stdio: ['ignore', 'pipe', 'ignore']
+    stdio: ['ignore', 'pipe', 'ignore', 'pipe']
   })
   const lines = createInterface({ input: server.stdout! })
   let created: string | undefined

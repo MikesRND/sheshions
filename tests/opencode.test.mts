@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
 import {
   chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -12,7 +14,7 @@ import {
   symlinkSync,
   writeFileSync
 } from 'node:fs'
-import { createServer } from 'node:http'
+import { createServer, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -20,6 +22,7 @@ import { duplexPair } from 'node:stream'
 import { text } from 'node:stream/consumers'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
 import { sessionApi } from '../server/api.ts'
 import { deleteLocalSession } from '../server/delete.ts'
 import { Catalog, type Inventory, type ScanPaths, scanInventory } from '../server/inventory.ts'
@@ -468,7 +471,16 @@ function fakeOpencode(
   cli: string,
   log: string,
   reply: string,
-  options: { refuse?: string; helper?: string; stubborn?: string; zombie?: string; v2?: boolean } = {}
+  options: {
+    refuse?: string
+    hold?: string
+    helper?: string
+    stubborn?: string
+    zombie?: string
+    v2?: boolean
+    pid?: string
+    silent?: boolean
+  } = {}
 ) {
   writeFileSync(
     cli,
@@ -483,6 +495,8 @@ if (args[0] === 'serve') {
   const user = v2 ? 'opencode' : env.OPENCODE_SERVER_USERNAME
   const expected = 'Basic ' + Buffer.from(user + ':' + env.OPENCODE_SERVER_PASSWORD).toString('base64')
   record({ serve: args, cwd: process.cwd(), secret: env.OPENCODE_SERVER_PASSWORD.length >= 24 })
+  const pid = ${JSON.stringify(options.pid ?? '')}
+  if (pid) fs.writeFileSync(pid, String(process.pid))
   const helper = ${JSON.stringify(options.helper ?? '')}
   if (helper) {
     // A helper in its own session inherits the server's stdout and outlives the server.
@@ -499,7 +513,9 @@ if (args[0] === 'serve') {
         record([req.method, url.pathname, url.searchParams.get('directory'), JSON.parse(body || '{}')])
         const route = v2 ? url.pathname.replace(/^\\/api(?=\\/)/, '') : url.pathname
         if (v2 && route === url.pathname) return res.writeHead(405).end('<!doctype html>')
-        if (req.method + ' ' + route.replace(/ses_\\w+/g, ':id') === ${JSON.stringify(options.refuse ?? '')})
+        const call = req.method + ' ' + route.replace(/ses_\\w+/g, ':id')
+        if (call === ${JSON.stringify(options.hold ?? '')}) return // Never answers.
+        if (call === ${JSON.stringify(options.refuse ?? '')})
           return v2
             ? res.writeHead(400).end(JSON.stringify({ _tag: 'InvalidRequestError', message: 'Session not found', kind: 'not_found' }))
             : res.writeHead(404).end(JSON.stringify({ name: 'NotFoundError', data: { message: 'Session not found' } }))
@@ -513,8 +529,8 @@ if (args[0] === 'serve') {
   process.on('SIGTERM', () => { record('closed'); process.exit(0) })
   const stubborn = ${JSON.stringify(options.stubborn ?? '')}
   if (stubborn) {
-    // A helper in the server's process group ignores SIGTERM. The server starts once it is ready.
-    const code = "process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(process.argv[1], String(process.pid)); setInterval(() => {}, 1000)"
+    // A helper in the server's process group records SIGTERM and ignores it. The server starts once it is ready.
+    const code = "process.on('SIGTERM', () => require('node:fs').writeFileSync(process.argv[1] + '.term', '')); require('node:fs').writeFileSync(process.argv[1], String(process.pid)); setInterval(() => {}, 1000)"
     require('node:child_process').spawn(process.execPath, ['-e', code, stubborn], { stdio: 'ignore' }).unref()
   }
   const zombie = ${JSON.stringify(options.zombie ?? '')}
@@ -535,8 +551,14 @@ if (args[0] === 'serve') {
     }
   }
   // Start once each helper is in place: the stubborn one ignoring SIGTERM, the other already exited.
+  // A silent server never announces that it is listening.
+  const silent = ${JSON.stringify(!!options.silent)}
   const ready = setInterval(() => {
-    if ((!stubborn || fs.existsSync(stubborn)) && (!zombie || exited())) { clearInterval(ready); listen() }
+    if ((!stubborn || fs.existsSync(stubborn)) && (!zombie || exited())) {
+      clearInterval(ready)
+      if (silent) setInterval(() => {}, 1000)
+      else listen()
+    }
   }, 10)
 } else record({ tui: args, cwd: process.cwd() })
 `,
@@ -766,6 +788,120 @@ test('opencode preparation does not wait for an exited helper its parent has not
     f.store.db.close()
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+// The members of a process group that have not exited.
+function groupMembers(pgid: number) {
+  const members: number[] = []
+  for (const pid of readdirSync('/proc')) {
+    if (!/^\d+$/.test(pid)) continue
+    try {
+      const stat = readFileSync(join('/proc', pid, 'stat'), 'utf8')
+      const [state, , group] = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
+      if (Number(group) === pgid && state !== 'Z' && state !== 'X') members.push(Number(pid))
+    } catch {
+      /* the process exited */
+    }
+  }
+  return members
+}
+
+async function until(condition: () => boolean, ms: number) {
+  for (const limit = Date.now() + ms; !condition(); await delay(20)) if (Date.now() > limit) return false
+  return true
+}
+
+test('opencode serve stops when its tab closes or the shim is interrupted during preparation', async () => {
+  const shimEntry = fileURLToPath(new URL('../server/main.ts', import.meta.url))
+  async function interrupt(phase: 'startup' | 'bind' | 'rename' | 'cleanup', signal: NodeJS.Signals) {
+    const outcome = signal + ' during ' + phase
+    const dir = mkdtempSync(join(tmpdir(), 'sheshions-opencode-interrupt '))
+    const f = launcher(dir)
+    const files = {
+      log: join(dir, 'events.log'),
+      server: join(dir, 'server.pid'),
+      stubborn: join(dir, 'stubborn.pid')
+    }
+    // The dashboard's side of the shim socket, which holds the bind report in that phase.
+    const socket = join(dir, '.local/state/sheshions/shim.sock')
+    mkdirSync(dirname(socket), { recursive: true })
+    const held: ServerResponse[] = []
+    const dashboard = createServer(async (req, res) => {
+      const report: ShimRequest = JSON.parse(await text(req))
+      if (phase === 'bind' && report.event === 'bind') return held.push(res)
+      const result = f.store.report(report)
+      res.end(JSON.stringify(result.target ? { ...result, target: targetForShim(result.target) } : result))
+    })
+    dashboard.listen(socket)
+    await once(dashboard, 'listening')
+    let server = 0
+    let shim: ChildProcess | undefined
+    try {
+      const target: NewTarget = {
+        mode: 'new',
+        provider: 'opencode',
+        cwd: dir,
+        cli: join(dir, 'opencode'),
+        requestId: '88888888-8888-4888-8888-888888888888',
+        ...(phase === 'rename' ? { name: 'Interrupted', fork: { parentId: ids.root } } : {}),
+        title: 'opencode'
+      }
+      fakeOpencode(target.cli, files.log, ids.fork, {
+        pid: files.server,
+        silent: phase === 'startup',
+        stubborn: phase === 'startup' || phase === 'cleanup' ? files.stubborn : undefined,
+        hold: phase === 'rename' ? 'PATCH /session/:id' : undefined
+      })
+      const token = f.store.newSession(target)
+      shim = spawn(process.execPath, [shimEntry, '--shim', token], {
+        env: { ...process.env, HOME: dir },
+        stdio: 'ignore'
+      })
+      const exited = once(shim, 'exit')
+      const reached = {
+        startup: () => existsSync(files.server) && existsSync(files.stubborn),
+        bind: () => held.length > 0,
+        rename: () => existsSync(files.log) && readFileSync(files.log, 'utf8').includes('"PATCH"'),
+        // Preparation finished and is stopping the server, but a helper ignored SIGTERM.
+        cleanup: () => existsSync(files.stubborn + '.term')
+      }[phase]
+      assert.ok(await until(reached, 10_000), outcome + ': the shim did not reach this phase.')
+      server = Number(readFileSync(files.server, 'utf8'))
+      // During cleanup the server has already exited, but the helper remains in its group.
+      const members = groupMembers(server)
+      assert.ok(phase === 'cleanup' ? members.length > 0 : members.includes(server), outcome)
+      shim.kill(signal)
+      assert.deepEqual(await exited, [null, signal], outcome)
+      assert.ok(
+        await until(() => !groupMembers(server).includes(server), 3000),
+        outcome + ': opencode serve outlived its shim.'
+      )
+      // The group gets the same grace period as a normal stop, so a helper that ignores SIGTERM is killed.
+      assert.ok(
+        await until(() => groupMembers(server).length === 0, 8000),
+        outcome + ': ' + groupMembers(server).join(', ') + ' outlived the shim.'
+      )
+    } finally {
+      if (shim?.exitCode === null && shim.signalCode === null) shim.kill('SIGKILL')
+      try {
+        if (server) process.kill(-server, 'SIGKILL')
+      } catch {
+        /* the group is gone */
+      }
+      for (const res of held) res.destroy()
+      dashboard.close()
+      f.store.db.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+  // The phases run together because the two with a helper that ignores SIGTERM wait out the grace period.
+  const results = await Promise.allSettled([
+    interrupt('startup', 'SIGHUP'),
+    interrupt('bind', 'SIGINT'),
+    interrupt('rename', 'SIGKILL'),
+    interrupt('cleanup', 'SIGHUP')
+  ])
+  for (const result of results) if (result.status === 'rejected') throw result.reason
 })
 
 test('opencode launch failures after creation name the kept session, even without the dashboard', async () => {
