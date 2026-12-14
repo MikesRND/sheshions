@@ -125,8 +125,8 @@ const failedTab: LaunchEvent = { type: 'tab-failed', error: 'tab' }
 const bindNew = (p: Provider) => shim('bind', { sessionId: fresh[p] })
 
 // An expectation is a list of words. A state, or `same` for the very attempt given; `granted` or `refused`;
-// `target`, `create` and `rekey` when the outcome carries one, which it must not otherwise; `busy` for the
-// provider's message for a starting or running CLI; `registered`, `watch` and their `un` and `no` forms; and
+// `target`, `create`, `rekey` and `observe` when the outcome carries one, which it must not otherwise; `busy`
+// for the provider's message for a starting or running CLI; `registered` and `unregistered`; and
 // `reason=`, `error=` and `checks=` for exact values.
 type Expect = string | ((p: Provider) => string)
 type Row = [
@@ -190,12 +190,12 @@ const rows: Row[] = [
   ['Ready refused by the check', 'bound', shim('ready'), 'ended refused error=blocked', blocked, prep],
   ['Ready before bind', 'preparing', shim('ready'), 'same refused', none, prep],
   ['Ready for an Open attempt', 'claimed', shim('ready'), 'same refused'],
-  ['Started', 'claimed', shim('started', { child }), 'started unregistered granted watch'],
+  // The store saves an accepted start before it observes it, so the machine reads no probe here.
   [
-    'Started with the target shown',
+    'Started',
     'claimed',
     shim('started', { child }),
-    'started registered granted nowatch',
+    'started unregistered granted observe',
     { evidence: 'target' }
   ],
   ['Started without a child', 'claimed', shim('started'), 'same refused'],
@@ -276,7 +276,7 @@ test('every launch transition, refusals included, matches the table for each pro
       if (has('registered') || has('unregistered'))
         assert.equal(!!out.attempt?.registered, has('registered'), label)
       if (has('granted') || has('refused')) assert.equal(out.granted, has('granted'), label)
-      if (has('watch') || has('nowatch')) assert.equal(!!out.watch, has('watch'), label)
+      assert.equal(!!out.observe, has('observe'), label)
       assert.equal(!!out.target, has('target'), label)
       assert.equal(!!out.create, has('create'), label)
       assert.equal(out.reason, has('busy') ? busy(p, shape === 'running') : value('reason'), label)

@@ -291,17 +291,21 @@ export class Launches {
     const a = this.byToken(req.token)
     if (!a) return { granted: false }
     const outcome = this.apply(a, { type: 'report', report: req }, a.target.provider)
-    // Look again shortly, so a registration is seen while the browser is idle.
-    if (outcome.watch)
-      setTimeout(() => {
-        if (!this.db.isOpen) return
-        try {
-          const current = this.byToken(req.token)
-          if (current?.state === 'started') this.reconcile(current)
-        } catch (error) {
-          console.error('Session presence check failed', error)
-        }
-      }, 1500).unref()
+    if (outcome.observe) {
+      // The start is already stored, so a probe that throws here still leaves the child reserved.
+      const observed = this.reconcile(outcome.attempt!)
+      // Look again shortly, so a registration is seen while the browser is idle.
+      if (observed.state === 'started' && !observed.registered)
+        setTimeout(() => {
+          if (!this.db.isOpen) return
+          try {
+            const current = this.byToken(req.token)
+            if (current?.state === 'started') this.reconcile(current)
+          } catch (error) {
+            console.error('Session presence check failed', error)
+          }
+        }, 1500).unref()
+    }
     return outcome.target
       ? { granted: !!outcome.granted, target: outcome.target }
       : { granted: !!outcome.granted }

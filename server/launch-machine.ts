@@ -92,11 +92,12 @@ export type Outcome = {
   // A request: insert a new pending attempt, or the reason Open is refused.
   create?: boolean
   reason?: string
-  // A report: the reply to the shim, the session ID to store the attempt under, and whether to look again soon.
+  // A report: the reply to the shim, and the session ID to store the attempt under.
   granted?: boolean
   target?: LaunchTarget
   rekey?: string
-  watch?: boolean
+  // A start was accepted. Store it, then observe it, so a failed probe cannot lose the child it names.
+  observe?: boolean
 }
 
 export function step(a: Attempt | undefined, event: LaunchEvent, f: Facts): Outcome {
@@ -208,10 +209,7 @@ function report(stored: Attempt, req: ShimRequest, f: Facts): Outcome {
       state: 'started',
       pathFingerprint: req.pathFingerprint
     }
-    if (req.event === 'started') {
-      const observed = observe(a, f)
-      return { attempt: observed, granted: true, watch: observed.state === 'started' && !observed.registered }
-    }
+    if (req.event === 'started') return { attempt: a, granted: true, observe: true }
   }
   if (req.event === 'started') return { attempt: a, granted: a.state === 'started' }
   if (a.state === 'started' && a.child && !f.survivorsVisible) a = observe(a, f)
