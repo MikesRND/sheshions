@@ -492,6 +492,44 @@ test('a fork whose shim is lost after bind ends with its owner and still names t
       .token
   )
 })
+test('the New dialog keeps a failed fork’s error and names the child it may have created', () => {
+  const { store, report } = setup()
+  const recovery = (id: string) => ' If the child is listed, use Open on ' + id + '.'
+  const base = { mode: 'new' as const, cwd: '/tmp', title: 'Fork' }
+  // A Claude fork's CLI exits with an error before the shim could identify it.
+  const claude: NewTarget = {
+    ...base,
+    provider: 'claude',
+    cli: 'claude',
+    sessionId: '77777777-7777-4777-8777-777777777777',
+    requestId: '88888888-8888-4888-8888-888888888888',
+    fork: { parentId: target.sessionId }
+  }
+  const first = store.newSession(claude)
+  report(first, 'claim')
+  report(first, 'exit', { error: 'The fork CLI exited with status 1.' })
+  const exited = store.newSessionStatus(claude.requestId)!
+  assert.equal(exited.phase, 'uncertain')
+  assert.equal(outcome(exited, true), 'The fork CLI exited with status 1.' + recovery(claude.sessionId!))
+  // A Codex fork is created, then its handoff check finds another writer.
+  const created = '99999999-9999-4999-8999-999999999999'
+  const codex: NewTarget = {
+    ...base,
+    provider: 'codex',
+    cli: 'codex',
+    requestId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    fork: { parentId: '22222222-2222-4222-8222-222222222222' }
+  }
+  const second = store.newSession(codex)
+  report(second, 'claim')
+  report(second, 'bind', { sessionId: created })
+  store.observe.codexPresence = () => 'running'
+  assert.equal(report(second, 'ready').granted, false)
+  const refused = store.newSessionStatus(codex.requestId)!
+  assert.deepEqual([refused.phase, refused.endReason, refused.sessionId], ['ended', 'refused', created])
+  assert.ok(refused.error)
+  assert.equal(outcome(refused, true), refused.error + recovery(created))
+})
 test('Codex Open uses the same configured home as the catalog', () => {
   const codex = { ...target, provider: 'codex' as const }
   const tab = { PATH: '/bin', CODEX_HOME: '/other/profile' }

@@ -18,16 +18,22 @@ export function progress(r: LaunchStatus) {
   return 'Waiting for Windows Terminal…'
 }
 export function outcome(r: LaunchStatus, fork: boolean) {
+  // A reported error comes first, whatever the phase: a fork's CLI can exit with one before the dashboard
+  // sees it start. A fork's child may already exist, so the message names it.
+  const recovery = fork && r.sessionId ? ' If the child is listed, use Open on ' + r.sessionId + '.' : ''
+  if (r.error)
+    return (
+      (r.endReason === 'tab-failed' ? 'Windows Terminal could not open the tab. ' : '') + r.error + recovery
+    )
   if (r.phase === 'started' || r.phase === 'running')
     return 'CLI started. The session appears after the provider records it.'
   if (r.phase !== 'ended') return 'The launch could not be confirmed. Check Windows Terminal.'
   const name = providerNames[r.provider]
-  const recovery = fork && r.sessionId ? ' If the child is listed, use Open on ' + r.sessionId + '.' : ''
   switch (r.endReason) {
     case 'tab-failed':
-      return ('Windows Terminal could not open the tab. ' + (r.error ?? '')).trim()
+      return 'Windows Terminal could not open the tab.'
     case 'refused':
-      return r.error ?? name + ' refused the launch.'
+      return name + ' refused the launch.' + recovery
     case 'owner-lost':
       // The tab's shim is gone. A session it created is kept, and may already be open.
       return r.sessionId
@@ -42,6 +48,5 @@ export function outcome(r: LaunchStatus, fork: boolean) {
     case 'released':
       return 'The launch was released from the dashboard.'
   }
-  if (r.error) return r.error + recovery
   return 'The launch has ended. Any recorded session appears on refresh.'
 }
