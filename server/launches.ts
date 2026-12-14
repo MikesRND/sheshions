@@ -1,6 +1,18 @@
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
-import { type Presence, type Provider, validSessionId } from '../shared/model.ts'
+import type { Presence, Provider } from '../shared/model.ts'
+import {
+  type Adapter,
+  type Attempt,
+  decode,
+  encode,
+  type Facts,
+  type LaunchEvent,
+  live,
+  phase,
+  type ShimRequest,
+  step
+} from './launch-machine.ts'
 import type { ProcessId, SessionPresence } from './providers/claude/live.ts'
 import { bootId, isAlive, registeredSession, registrations } from './providers/claude/live.ts'
 import { visibleWriter, writerHoldsLock } from './providers/codex/live.ts'
@@ -30,40 +42,9 @@ export type NewTarget = Destination & {
     | { provider: 'opencode'; sessionId?: string }
   )
 export type LaunchTarget = Target | NewTarget
-// The shim creates a Codex thread when it is named or forked, and every opencode session, before the
-// interactive CLI opens it. opencode keeps no lock, so its TUI must name the session for Running to see it.
-export function prepared(target: LaunchTarget) {
-  if (target.mode !== 'new' || target.provider === 'claude') return false
-  return target.provider === 'opencode' || !!(target.name || target.fork)
-}
+export { prepared, type ShimRequest } from './launch-machine.ts'
 export type Action = 'open' | 'retry' | 'release'
-type State = 'pending' | 'claimed' | 'started' | 'uncertain' | 'ended' | 'superseded'
 const activeAttemptFilter = "json_extract(record, '$.state') IN ('claimed', 'started')"
-type Attempt = {
-  id: string
-  token: string
-  target: LaunchTarget
-  state: State
-  boot?: string
-  owner?: ProcessId
-  claim?: string
-  child?: ProcessId
-  registered?: boolean
-  direct?: boolean
-  error?: string
-  pathFingerprint?: string
-}
-export type ShimRequest = {
-  event: 'claim' | 'bind' | 'ready' | 'started' | 'failed' | 'exit'
-  token: string
-  claim: string
-  owner: ProcessId
-  child?: ProcessId
-  direct?: boolean
-  error?: string
-  sessionId?: string
-  pathFingerprint?: string
-}
 export type Observation = {
   alive: (id: ProcessId) => boolean
   registered: (id: ProcessId) => string | undefined
@@ -92,6 +73,76 @@ export function observeSessions({ claude, codex }: { claude: string; codex?: str
   }
 }
 
+// The three facts each provider supplies to the launch machine, and its full check before spawning. Each
+// probe reads the observation when it runs.
+export function launchAdapter(observe: Observation, provider: Provider): Adapter {
+  if (provider === 'opencode')
+    return {
+      // The shim and the TUI. The TUI names its session in its arguments, so the dashboard's own child is
+      // the evidence, and any other opencode process using the session blocks Open.
+      watch: ['owner', 'child'],
+      evidence: (a) => (a.target.sessionId ? 'target' : 'none'),
+      survivorsVisible: true,
+      check(target, action) {
+        if (!target.sessionId) return
+        const presence = observe.opencodePresence(target.sessionId)
+        if (presence === 'running') return 'opencode is already open'
+        if (presence === 'unknown')
+          return action + ' is blocked because running opencode processes could not be checked.'
+      }
+    }
+  if (provider === 'codex')
+    return {
+      // The shim, which waits for its CLI. A surviving writer holds the lock that blocks Open.
+      watch: ['owner'],
+      evidence(a) {
+        // A fresh Codex thread gets its ID from Codex.
+        if (!a.target.sessionId) return 'none'
+        const presence = observe.codexPresence(a.target.sessionId, 'status')
+        return presence === 'running' ? 'target' : presence === 'absent' ? 'released' : 'unknown'
+      },
+      survivorsVisible: true,
+      check(target, action) {
+        if (!target.sessionId) return
+        const presence = observe.codexPresence(target.sessionId, 'launch')
+        if (presence === 'running') return 'Codex is already open'
+        if (presence === 'unknown')
+          return action + ' is blocked because the Codex writer lock could not be checked.'
+      }
+    }
+  return {
+    // The CLI. Claude can sit at its trust prompt without registering, so a survivor may be invisible.
+    watch: ['child'],
+    evidence(a) {
+      const session = a.child && observe.registered(a.child)
+      if (session === a.target.sessionId) return 'target'
+      return session ? 'released' : 'none'
+    },
+    survivorsVisible: false,
+    check(target, action) {
+      const result = observe.presence(target.sessionId!)
+      const presence = typeof result === 'string' ? result : result.state
+      if (presence === 'running') return 'Claude is already open'
+      if (presence !== 'unknown') return
+      if (typeof result === 'string')
+        return action + ' is blocked while Claude has a registration in another process namespace.'
+      return result.evidence
+        .map(
+          (e) =>
+            action +
+            ' is blocked by a registration from ' +
+            e.scope +
+            '. ' +
+            e.path +
+            ' (modified ' +
+            new Date(e.modifiedAt).toISOString() +
+            ')'
+        )
+        .join('\n')
+    }
+  }
+}
+
 export class Launches {
   db: DatabaseSync
   observe: Observation
@@ -107,59 +158,45 @@ export class Launches {
     CREATE INDEX IF NOT EXISTS launches_active ON launches(seq) WHERE ${activeAttemptFilter}`)
   }
 
+  private facts(provider: Provider): Facts {
+    return {
+      boot: this.observe.boot,
+      alive: (p) => this.observe.alive(p),
+      ...launchAdapter(this.observe, provider)
+    }
+  }
   private save(a: Attempt) {
-    this.db.prepare('UPDATE launches SET record=? WHERE token=?').run(JSON.stringify(a), a.token)
+    this.db.prepare('UPDATE launches SET record=? WHERE token=?').run(encode(a), a.token)
     return a
   }
+  // Runs one event through the machine and stores the attempt it returns, if that changed.
+  private apply(a: Attempt | undefined, event: LaunchEvent, provider: Provider) {
+    const outcome = step(a, event, this.facts(provider))
+    if (outcome.attempt && outcome.attempt !== a) {
+      if (outcome.rekey)
+        this.db
+          .prepare('UPDATE launches SET session_id=?, record=? WHERE token=?')
+          .run(outcome.rekey, encode(outcome.attempt), outcome.attempt.token)
+      else this.save(outcome.attempt)
+    }
+    return outcome
+  }
   private reconcile(a: Attempt) {
-    const boot = a.owner?.boot ?? a.boot
-    if (boot && boot !== this.observe.boot && a.state !== 'ended' && a.state !== 'superseded') {
-      a.state = 'ended'
-      return this.save(a)
-    }
-    if (a.state === 'claimed' && a.owner && !this.observe.alive(a.owner)) {
-      // The child may have started just before the owner lost its acknowledgement.
-      a.state = a.target.provider === 'claude' ? 'uncertain' : 'ended'
-      this.save(a)
-    } else if (a.state === 'started' && a.child && a.owner) {
-      if (a.target.provider === 'opencode') {
-        // The TUI names its session in its arguments, so the dashboard's own child is the evidence.
-        if (!this.observe.alive(a.owner) || !this.observe.alive(a.child)) a.state = 'ended'
-        else if (a.target.sessionId && !a.registered) a.registered = true
-        else return a
-      } else if (a.target.provider === 'codex') {
-        if (!this.observe.alive(a.owner)) a.state = 'ended'
-        else if (a.target.sessionId) {
-          const presence = this.observe.codexPresence(a.target.sessionId, 'status')
-          if (presence === 'running' && !a.registered) a.registered = true
-          else if (presence === 'absent' && a.registered) a.state = 'ended'
-          else return a
-        } else return a // A fresh Codex thread gets its ID from Codex.
-      } else if (this.observe.alive(a.child)) {
-        const session = this.observe.registered(a.child)
-        if (session === a.target.sessionId && !a.registered) a.registered = true
-        else if (a.registered && session && session !== a.target.sessionId) a.state = 'ended'
-        else return a
-      } else {
-        a.state = a.registered || a.direct ? 'ended' : 'uncertain'
-      }
-      this.save(a)
-    }
-    return a
+    return this.apply(a, { type: 'observe' }, a.target.provider).attempt!
   }
   private latest(target: Target): Attempt | undefined {
     const row = this.db
       .prepare('SELECT record FROM launches WHERE provider=? AND session_id=? ORDER BY seq DESC LIMIT 1')
       .get(target.provider, target.sessionId)
-    if (row) return this.reconcile(JSON.parse(String(row.record)))
+    if (row) return this.reconcile(decode(row.record))
   }
   refreshActive() {
     const rows = this.db.prepare('SELECT record FROM launches WHERE ' + activeAttemptFilter).all()
-    for (const row of rows) this.reconcile(JSON.parse(String(row.record)))
+    for (const row of rows) this.reconcile(decode(row.record))
   }
   deletionBlockReason(target: Target) {
     const attempt = this.latest(target)
-    if (attempt && !['ended', 'superseded'].includes(attempt.state))
+    if (attempt && live(attempt))
       return 'This session has an active launch reservation. Finish the launch or close the session first.'
     const forks = this.db
       .prepare(`SELECT record FROM launches WHERE provider=?
@@ -167,15 +204,11 @@ export class Launches {
       AND json_extract(record, '$.state') IN ('pending', 'claimed', 'started')`)
       .all(target.provider, target.sessionId)
     for (const row of forks) {
-      const fork = this.reconcile(JSON.parse(String(row.record)))
-      if (
-        fork.state === 'pending' ||
-        fork.state === 'claimed' ||
-        (fork.state === 'started' && !fork.registered)
-      )
+      const fork = phase(this.reconcile(decode(row.record)))
+      if (fork === 'pending' || fork === 'preparing' || fork === 'claimed' || fork === 'started')
         return 'A fork is starting from this session. Wait for it to finish starting.'
     }
-    return this.blockReason(target, 'Delete')
+    return this.facts(target.provider).check(target, 'Delete')
   }
   status(target: Target) {
     const a = this.latest(target)
@@ -206,37 +239,13 @@ export class Launches {
     }
   }
   private reserve(target: Target, action: Action, expected?: string) {
-    const a = this.latest(target)
-    if (action === 'release') {
-      if (a && a.id === expected && a.state === 'uncertain') {
-        a.state = 'ended'
-        this.save(a)
-      }
-      return {}
-    }
-    if (action === 'retry' && (!a || a.id !== expected || a.state !== 'pending')) return {}
-    if (action === 'open' && a?.state === 'started') {
-      if (target.provider === 'opencode') return { reason: 'opencode is already open' }
-      if (target.provider === 'codex')
-        return {
-          reason: a.registered
-            ? 'Codex is already open'
-            : 'A dashboard tab has already started for this Codex session.'
-        }
-      return {
-        reason: a.registered
-          ? 'Claude is already open'
-          : 'Claude has started. Waiting for session registration.'
-      }
-    }
-    const reason = this.blockReason(target)
-    if (reason) return { reason }
-    if (action === 'open' && a && a.state !== 'ended') return {}
-    if (action === 'retry' && a) {
-      a.state = 'superseded'
-      this.save(a)
-    }
-    return { token: this.insert(target, target.sessionId) }
+    const outcome = this.apply(
+      this.latest(target),
+      { type: 'request', action, expected, target },
+      target.provider
+    )
+    if (outcome.reason) return { reason: outcome.reason }
+    return outcome.create ? { token: this.insert(target, target.sessionId) } : {}
   }
   newSession(target: NewTarget) {
     return this.insert(target, target.sessionId ?? 'new:' + target.requestId)
@@ -246,7 +255,7 @@ export class Launches {
       .prepare("SELECT record FROM launches WHERE json_extract(record, '$.target.requestId')=?")
       .get(requestId)
     if (!row) return
-    const a = this.reconcile(JSON.parse(String(row.record)))
+    const a = this.reconcile(decode(row.record))
     return {
       state: a.state,
       error: a.error,
@@ -267,144 +276,34 @@ export class Launches {
     }
     this.db
       .prepare('INSERT INTO launches(provider,session_id,token,record) VALUES (?,?,?,?)')
-      .run(target.provider, key, next.token, JSON.stringify(next))
+      .run(target.provider, key, next.token, encode(next))
     return next.token
-  }
-  private blockReason(target: LaunchTarget, action = 'Open') {
-    if (target.provider === 'opencode') {
-      if (!target.sessionId) return
-      const presence = this.observe.opencodePresence(target.sessionId)
-      if (presence === 'running') return 'opencode is already open'
-      if (presence === 'unknown')
-        return action + ' is blocked because running opencode processes could not be checked.'
-      return
-    }
-    if (target.provider === 'codex') {
-      if (!target.sessionId) return
-      const presence = this.observe.codexPresence(target.sessionId, 'launch')
-      if (presence === 'running') return 'Codex is already open'
-      if (presence === 'unknown')
-        return action + ' is blocked because the Codex writer lock could not be checked.'
-      return
-    }
-    const result = this.observe.presence(target.sessionId)
-    const presence = typeof result === 'string' ? result : result.state
-    if (presence === 'running') return 'Claude is already open'
-    if (presence === 'unknown') {
-      if (typeof result === 'string')
-        return action + ' is blocked while Claude has a registration in another process namespace.'
-      return result.evidence
-        .map(
-          (e) =>
-            action +
-            ' is blocked by a registration from ' +
-            e.scope +
-            '. ' +
-            e.path +
-            ' (modified ' +
-            new Date(e.modifiedAt).toISOString() +
-            ')'
-        )
-        .join('\n')
-    }
   }
   launchFailed(token: string, error: string) {
     const a = this.byToken(token)
-    if (a?.state === 'pending') {
-      a.state = 'ended'
-      a.error = error
-      this.save(a)
-    }
+    if (a) this.apply(a, { type: 'tab-failed', error }, a.target.provider)
   }
   private byToken(token: string): Attempt | undefined {
     const row = this.db.prepare('SELECT record FROM launches WHERE token=?').get(token)
-    if (row) return JSON.parse(String(row.record))
+    if (row) return decode(row.record)
   }
   report(req: ShimRequest): { granted: boolean; target?: LaunchTarget } {
     const a = this.byToken(req.token)
-    if (!a || !req.claim || !req.owner || !this.observe.alive(req.owner)) return { granted: false }
-    if (a.state === 'pending' && req.event === 'claim') {
-      if (this.reconcile(a).state !== 'pending') return { granted: false }
-      a.state = 'claimed'
-      a.owner = req.owner
-      a.claim = req.claim
-    }
-    if (
-      !['claimed', 'started'].includes(a.state) ||
-      a.claim !== req.claim ||
-      a.owner?.pid !== req.owner.pid ||
-      a.owner.start !== req.owner.start ||
-      a.owner.boot !== req.owner.boot
-    ) {
-      return { granted: false }
-    }
-    if (req.event === 'bind') {
-      const target = a.target
-      if (
-        a.state !== 'claimed' ||
-        target.mode !== 'new' ||
-        !prepared(target) ||
-        !validSessionId(target.provider, req.sessionId) ||
-        req.sessionId === target.fork?.parentId
-      )
-        return { granted: false }
-      if (target.sessionId) return { granted: target.sessionId === req.sessionId }
-      target.sessionId = req.sessionId
-      // Keep the exact child reserved across the handoff to the interactive CLI.
-      this.db
-        .prepare('UPDATE launches SET session_id=?, record=? WHERE token=?')
-        .run(req.sessionId, JSON.stringify(a), a.token)
-      return { granted: true }
-    }
-    const preparing = prepared(a.target)
-    if (req.event === 'ready' && (!preparing || !a.target.sessionId || a.state !== 'claimed'))
-      return { granted: false }
-    if (req.event === 'claim' || req.event === 'ready') {
-      if (a.state === 'claimed') {
-        // The preparer's own writer lock is expected until it reports ready.
-        const reason = preparing && req.event === 'claim' ? undefined : this.blockReason(a.target)
-        if (reason) {
-          a.state = 'ended'
-          a.error = reason
-          this.save(a)
-          return { granted: false }
+    if (!a) return { granted: false }
+    const outcome = this.apply(a, { type: 'report', report: req }, a.target.provider)
+    // Look again shortly, so a registration is seen while the browser is idle.
+    if (outcome.watch)
+      setTimeout(() => {
+        if (!this.db.isOpen) return
+        try {
+          const current = this.byToken(req.token)
+          if (current?.state === 'started') this.reconcile(current)
+        } catch (error) {
+          console.error('Session presence check failed', error)
         }
-        this.save(a)
-      }
-      return { granted: true, target: a.target }
-    }
-    if (!['started', 'exit', 'failed'].includes(req.event)) return { granted: false }
-    // Exit can be the first delivered report about this child after an interrupted start report.
-    if (req.child && a.state === 'claimed') {
-      a.child = req.child
-      a.direct = req.direct === true
-      a.state = 'started'
-      a.pathFingerprint = req.pathFingerprint
-      if (req.event === 'started') {
-        this.save(a)
-        this.reconcile(a)
-        if (a.state === 'started' && !a.registered) {
-          setTimeout(() => {
-            if (!this.db.isOpen) return
-            try {
-              const current = this.byToken(req.token)
-              if (current?.state === 'started') this.reconcile(current)
-            } catch (error) {
-              console.error('Session presence check failed', error)
-            }
-          }, 1500).unref()
-        }
-        return { granted: true }
-      }
-    }
-    if (req.event === 'started') return { granted: a.state === 'started' }
-    if (a.state === 'started' && a.child && a.target.provider === 'claude') {
-      this.reconcile(a)
-    } else if (req.event === 'exit' && a.state === 'claimed' && a.target.provider === 'claude') {
-      a.state = 'uncertain'
-    } else a.state = 'ended'
-    if (req.error) a.error = req.error
-    this.save(a)
-    return { granted: true }
+      }, 1500).unref()
+    return outcome.target
+      ? { granted: !!outcome.granted, target: outcome.target }
+      : { granted: !!outcome.granted }
   }
 }
