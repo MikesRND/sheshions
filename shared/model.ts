@@ -44,6 +44,9 @@ export type SessionRow = Session & {
   deleteRevision?: string
   launch?: { id?: string; state: LaunchState; error?: string }
 }
+// What a Delete would remove: the session, the other sessions its provider removes with it, and the
+// revision that a confirmation of exactly these sessions must send.
+export type DeleteScope = { title: string; members: { id: string; title?: string }[]; revision: string }
 export type SessionList = {
   sessions: SessionRow[]
   errors: string[]

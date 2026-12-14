@@ -123,6 +123,13 @@ test('Delete requires a current confirmation for the exact provider and session'
   const input = { provider: 'claude', id, confirm: true, revision: list.value.sessions[0].deleteRevision }
   const remove = (data: object) => f.request('POST', '/api/delete', data)
   assert.equal((await ro.request('POST', '/api/delete', input)).status, 403)
+  // The scope request is part of Delete, so it is refused the same way.
+  const scope = { provider: 'claude', id }
+  assert.equal((await ro.request('POST', '/api/delete-scope', scope)).status, 403)
+  assert.equal((await f.request('POST', '/api/delete-scope', scope, false)).status, 403)
+  // A Claude session's scope is the session alone, and its revision is the one the list shows.
+  const named = await f.request('POST', '/api/delete-scope', scope)
+  assert.deepEqual([named.status, named.value.members, named.value.revision], [200, [], input.revision])
   assert.equal((await f.request('POST', '/api/delete', input, false)).status, 403)
   assert.equal((await f.request('POST', '/api/delete', input, true, 'localhost')).status, 403)
   assert.equal((await remove({ ...input, confirm: false })).status, 400)
