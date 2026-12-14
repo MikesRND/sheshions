@@ -4,9 +4,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { environmentForCli, pathFingerprint, targetForShim, terminalArgs } from '../server/launcher.ts'
-import type { ShimRequest, Target } from '../server/launches.ts'
+import type { NewTarget, ShimRequest, Target } from '../server/launches.ts'
 import { Launches } from '../server/launches.ts'
 import { identify, isAlive, registeredSession, sessionPresence } from '../server/providers/claude/live.ts'
+import { outcome } from '../web/src/launch-status.ts'
 
 const target: Target = {
   provider: 'claude',
@@ -421,6 +422,114 @@ test('a start report is stored before a registration read that fails', () => {
   assert.deepEqual(store.request(target), { reason: 'Claude is already open' })
 })
 
+test('a prepared launch is bound and handed off in order, and never under an ID another attempt holds', () => {
+  const { store, launch, report } = setup()
+  const parent = '22222222-2222-4222-8222-222222222222'
+  const created = '33333333-3333-4333-8333-333333333333'
+  const held = '44444444-4444-4444-8444-444444444444'
+  const fork: NewTarget = {
+    mode: 'new',
+    provider: 'codex',
+    cwd: '/tmp',
+    cli: 'codex',
+    title: 'Fork',
+    requestId: '55555555-5555-4555-8555-555555555555',
+    fork: { parentId: parent }
+  }
+  const stored = () => store.newSessionStatus(fork.requestId)!
+  const record = (token: string) =>
+    JSON.parse(String(store.db.prepare('SELECT record FROM launches WHERE token=?').get(token)!.record))
+  // An ended Open attempt keeps its row, so the ID still counts as held.
+  const other = launch({ ...target, provider: 'codex', sessionId: held })
+  store.launchFailed(other, 'Windows Terminal failed')
+  const token = store.newSession(fork)
+  assert.equal(report(token, 'claim').granted, true)
+  assert.deepEqual([stored().phase, record(token).ready], ['preparing', false])
+  const before = record(token)
+  assert.equal(report(token, 'bind', { sessionId: held }).granted, false)
+  assert.deepEqual(record(token), before)
+  assert.equal(report(token, 'bind', { sessionId: created }).granted, true)
+  assert.equal(report(token, 'bind', { sessionId: created }).granted, true, 'a replay is granted')
+  assert.deepEqual([stored().phase, stored().sessionId, record(token).ready], ['bound', created, false])
+  assert.equal(report(token, 'started', { child }).granted, false, 'the handoff comes first')
+  assert.equal(stored().phase, 'bound')
+  assert.equal(report(token, 'ready').granted, true)
+  assert.deepEqual([stored().phase, record(token).ready], ['claimed', true])
+  assert.equal(report(token, 'started', { child }).granted, true)
+  assert.equal(stored().phase, 'started')
+})
+test('a fork whose shim is lost after bind ends with its owner and still names the child', () => {
+  const { store, living, report } = setup()
+  const created = 'ses_d9a4da1a5ffeFc9luGti25lS3Q'
+  const fork: NewTarget = {
+    mode: 'new',
+    provider: 'opencode',
+    cwd: '/tmp',
+    cli: 'opencode',
+    title: 'Fork',
+    requestId: '66666666-6666-4666-8666-666666666666',
+    fork: { parentId: 'ses_d9b0571f0ffeI2nTmQRvwt251Y' }
+  }
+  const token = store.newSession(fork)
+  report(token, 'claim')
+  report(token, 'bind', { sessionId: created })
+  living.delete(owner.pid)
+  const reply = store.newSessionStatus(fork.requestId)!
+  assert.deepEqual(
+    (({ state, phase, endReason, sessionId }) => ({ state, phase, endReason, sessionId }))(reply),
+    { state: 'ended', phase: 'ended', endReason: 'owner-lost', sessionId: created }
+  )
+  // The New dialog names the child it can open.
+  assert.equal(
+    outcome(reply, true),
+    'opencode created ' +
+      created +
+      ', but the tab closed before the dashboard saw it open. Open it from the list.'
+  )
+  // The child is free to open.
+  assert.ok(
+    store.request({ provider: 'opencode', sessionId: created, cwd: '/tmp', cli: 'opencode', title: 'x' })
+      .token
+  )
+})
+test('the New dialog keeps a failed fork’s error and names the child it may have created', () => {
+  const { store, report } = setup()
+  const recovery = (id: string) => ' If the child is listed, use Open on ' + id + '.'
+  const base = { mode: 'new' as const, cwd: '/tmp', title: 'Fork' }
+  // A Claude fork's CLI exits with an error before the shim could identify it.
+  const claude: NewTarget = {
+    ...base,
+    provider: 'claude',
+    cli: 'claude',
+    sessionId: '77777777-7777-4777-8777-777777777777',
+    requestId: '88888888-8888-4888-8888-888888888888',
+    fork: { parentId: target.sessionId }
+  }
+  const first = store.newSession(claude)
+  report(first, 'claim')
+  report(first, 'exit', { error: 'The fork CLI exited with status 1.' })
+  const exited = store.newSessionStatus(claude.requestId)!
+  assert.equal(exited.phase, 'uncertain')
+  assert.equal(outcome(exited, true), 'The fork CLI exited with status 1.' + recovery(claude.sessionId!))
+  // A Codex fork is created, then its handoff check finds another writer.
+  const created = '99999999-9999-4999-8999-999999999999'
+  const codex: NewTarget = {
+    ...base,
+    provider: 'codex',
+    cli: 'codex',
+    requestId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    fork: { parentId: '22222222-2222-4222-8222-222222222222' }
+  }
+  const second = store.newSession(codex)
+  report(second, 'claim')
+  report(second, 'bind', { sessionId: created })
+  store.observe.codexPresence = () => 'running'
+  assert.equal(report(second, 'ready').granted, false)
+  const refused = store.newSessionStatus(codex.requestId)!
+  assert.deepEqual([refused.phase, refused.endReason, refused.sessionId], ['ended', 'refused', created])
+  assert.ok(refused.error)
+  assert.equal(outcome(refused, true), refused.error + recovery(created))
+})
 test('Codex Open uses the same configured home as the catalog', () => {
   const codex = { ...target, provider: 'codex' as const }
   const tab = { PATH: '/bin', CODEX_HOME: '/other/profile' }

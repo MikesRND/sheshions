@@ -57,17 +57,30 @@ function preparedTarget(provider: 'codex' | 'opencode', sessionId?: string): New
   return { ...base, provider, name: 'Named', fork: { parentId: ids[provider] }, sessionId }
 }
 
-type Shape = 'pending' | 'claimed' | 'preparing' | 'bound' | 'started' | 'running' | 'uncertain' | 'ended'
-// An attempt in one of the shapes the store keeps.
+type Shape =
+  | 'pending'
+  | 'new'
+  | 'claimed'
+  | 'preparing'
+  | 'bound'
+  | 'handed'
+  | 'legacy'
+  | 'started'
+  | 'running'
+  | 'uncertain'
+  | 'ended'
+// An attempt in one of the shapes the store keeps. `new` is a pending prepared target. `preparing` is a claim
+// from before the ready field, `bound` a claim bound and waiting for the handoff, `handed` one past it, and
+// `legacy` a bound claim from before the ready field.
 function shaped(provider: Provider, shape: Shape): Attempt {
-  const prep = shape === 'preparing' || shape === 'bound'
-  const target: LaunchTarget = prep
-    ? preparedTarget(provider as 'codex', shape === 'bound' ? fresh[provider] : undefined)
-    : openTarget(provider)
+  const prep = ['new', 'preparing', 'bound', 'handed', 'legacy'].includes(shape)
+  const id = shape === 'bound' || shape === 'handed' || shape === 'legacy' ? fresh[provider] : undefined
+  const target: LaunchTarget = prep ? preparedTarget(provider as 'codex', id) : openTarget(provider)
   const a: Attempt = { id: 'a1', token: 't1', target, state: 'pending', boot: 'boot' }
-  if (shape === 'pending') return a
+  if (shape === 'pending' || shape === 'new') return a
   const claimed: Attempt = { ...a, state: 'claimed', owner, claim: 'c' }
-  if (shape === 'claimed' || prep) return claimed
+  if (shape === 'claimed' || shape === 'preparing' || shape === 'legacy') return claimed
+  if (prep) return { ...claimed, ready: shape === 'handed' }
   if (shape === 'uncertain' || shape === 'ended') return { ...claimed, state: shape }
   return { ...claimed, state: 'started', child, direct: false, registered: shape === 'running' }
 }
@@ -123,11 +136,21 @@ const none: World = {}
 const observe: LaunchEvent = { type: 'observe' }
 const failedTab: LaunchEvent = { type: 'tab-failed', error: 'tab' }
 const bindNew = (p: Provider) => shim('bind', { sessionId: fresh[p] })
+// The store found another attempt under the ID.
+const bindHeld = (p: Provider): LaunchEvent => ({
+  type: 'report',
+  report: { event: 'bind', token: 't1', claim: 'c', owner, sessionId: fresh[p] },
+  held: true
+})
+const start = shim('started', { child })
+const ended = (p: Provider, reason: string, otherwise: string) =>
+  visible(p) ? 'ended end=' + reason : otherwise
 
 // An expectation is a list of words. A state, or `same` for the very attempt given; `granted` or `refused`;
 // `target`, `create`, `rekey` and `observe` when the outcome carries one, which it must not otherwise; `busy`
 // for the provider's message for a starting or running CLI; `registered` and `unregistered`; and
-// `reason=`, `error=` and `checks=` for exact values.
+// `reason=`, `error=`, `checks=`, `phase=`, `ready=` and `end=` for exact values. Every attempt the machine
+// returns must have exactly the `end=` reason given, so each row that ends one names why.
 type Expect = string | ((p: Provider) => string)
 type Row = [
   name: string,
@@ -149,24 +172,31 @@ const rows: Row[] = [
   ['Retry the named pending attempt', 'pending', ask('retry', 'a1'), 'superseded create'],
   ['Retry another attempt', 'pending', ask('retry', 'other'), 'same checks=0'],
   ['Retry after claim', 'claimed', ask('retry', 'a1'), 'same checks=0'],
-  ['Release the named uncertain attempt', 'uncertain', ask('release', 'a1'), 'ended checks=0'],
+  ['Release the named uncertain attempt', 'uncertain', ask('release', 'a1'), 'ended end=released checks=0'],
   ['Release another attempt', 'uncertain', ask('release', 'other'), 'same'],
   ['Release a claimed attempt', 'claimed', ask('release', 'a1'), 'same'],
-  ['Windows Terminal fails', 'pending', failedTab, 'ended error=tab'],
+  ['Windows Terminal fails', 'pending', failedTab, 'ended end=tab-failed error=tab'],
   ['A late tab failure after claim', 'claimed', failedTab, 'same'],
   // Shim events
   ['Claim runs the provider check', 'pending', shim('claim'), 'claimed granted target checks=1'],
-  ['Claim refused by the check', 'pending', shim('claim'), 'ended refused error=blocked', blocked],
+  [
+    'Claim refused by the check',
+    'pending',
+    shim('claim'),
+    'ended end=refused refused error=blocked',
+    blocked
+  ],
   ['Claim replay runs the check again', 'claimed', shim('claim'), 'same granted target checks=1'],
-  ['Claim replay refused by the check', 'claimed', shim('claim'), 'ended refused', blocked],
+  ['Claim replay refused by the check', 'claimed', shim('claim'), 'ended end=refused refused', blocked],
   [
     'A preparer claims without the check',
-    'preparing',
+    'new',
     shim('claim'),
-    'same granted target checks=0',
+    'claimed phase=preparing ready=false granted target checks=0',
     blocked,
     prep
   ],
+  ['Claim replay while preparing', 'preparing', shim('claim'), 'same granted target checks=0', blocked, prep],
   ['Claim replay after bind', 'bound', shim('claim'), 'same granted target checks=0', blocked, prep],
   ['Claim replay after start', 'started', shim('claim'), 'same granted target checks=0', blocked],
   ['A duplicate tab claims', 'claimed', shim('claim', { claim: 'other' }), 'same refused'],
@@ -179,80 +209,127 @@ const rows: Row[] = [
     { reporter: false }
   ],
   ['Claim after the attempt ended', 'ended', shim('claim'), 'same refused'],
-  ['Start before claim', 'pending', shim('started', { child }), 'same refused'],
-  ['Bind a new ID', 'preparing', bindNew, 'claimed granted rekey', none, prep],
+  ['Start before claim', 'pending', start, 'same refused'],
+  // A preparing claim from before the ready field gains it at bind.
+  ['Bind a new ID', 'preparing', bindNew, 'claimed phase=bound ready=false granted rekey', none, prep],
+  ['Bind an ID another attempt holds', 'preparing', bindHeld, 'same refused', none, prep],
   ['Bind the parent', 'preparing', (p) => shim('bind', { sessionId: ids[p] }), 'same refused', none, prep],
   ['Bind an invalid ID', 'preparing', shim('bind', { sessionId: 'x' }), 'same refused', none, prep],
   ['Bind replay', 'bound', bindNew, 'same granted', none, prep],
+  ['Bind replay is not a second holder', 'bound', bindHeld, 'same granted', none, prep],
   ['Bind a second ID', 'bound', (p) => shim('bind', { sessionId: other[p] }), 'same refused', none, prep],
   ['Bind an Open attempt', 'claimed', bindNew, 'same refused'],
-  ['Ready runs the provider check', 'bound', shim('ready'), 'same granted target checks=1', none, prep],
-  ['Ready refused by the check', 'bound', shim('ready'), 'ended refused error=blocked', blocked, prep],
+  [
+    'Ready runs the provider check',
+    'bound',
+    shim('ready'),
+    'claimed phase=claimed ready=true granted target checks=1',
+    none,
+    prep
+  ],
+  [
+    'Ready refused by the check',
+    'bound',
+    shim('ready'),
+    'ended end=refused refused error=blocked',
+    blocked,
+    prep
+  ],
+  ['Ready replay after the handoff', 'handed', shim('ready'), 'same granted target checks=1', none, prep],
+  [
+    'Ready for a bound claim from before the ready field',
+    'legacy',
+    shim('ready'),
+    'claimed ready=true granted target checks=1',
+    none,
+    prep
+  ],
   ['Ready before bind', 'preparing', shim('ready'), 'same refused', none, prep],
   ['Ready for an Open attempt', 'claimed', shim('ready'), 'same refused'],
   // The store saves an accepted start before it observes it, so the machine reads no probe here.
+  ['Started', 'claimed', start, 'started unregistered granted observe', { evidence: 'target' }],
+  ['Started before bind', 'preparing', start, 'same refused', none, prep],
+  ['Started before ready', 'bound', start, 'same refused', none, prep],
+  ['Started after the handoff', 'handed', start, 'started granted observe', none, prep],
+  // It may already have passed ready, so its start is accepted.
   [
-    'Started',
-    'claimed',
-    shim('started', { child }),
-    'started unregistered granted observe',
-    { evidence: 'target' }
+    'Started from a bound claim from before the ready field',
+    'legacy',
+    start,
+    'started granted observe',
+    none,
+    prep
   ],
   ['Started without a child', 'claimed', shim('started'), 'same refused'],
-  ['Started replay', 'started', shim('started', { child }), 'same granted'],
-  [
-    'Exit before any child',
-    'claimed',
-    shim('exit'),
-    (p) => (visible(p) ? 'ended' : 'uncertain') + ' granted'
-  ],
-  ['Spawn failure', 'claimed', shim('failed', { error: 'spawn' }), 'ended error=spawn granted'],
+  ['Started replay', 'started', start, 'same granted'],
+  ['Exit before any child', 'claimed', shim('exit'), (p) => ended(p, 'exited', 'uncertain') + ' granted'],
+  ['Spawn failure', 'claimed', shim('failed', { error: 'spawn' }), 'ended end=failed error=spawn granted'],
   [
     'Exit carrying a live child',
     'claimed',
     shim('exit', { child }),
-    (p) => (visible(p) ? 'ended' : 'started') + ' granted'
+    (p) => ended(p, 'exited', 'started') + ' granted'
   ],
-  ['Exit after start', 'started', shim('exit'), (p) => (visible(p) ? 'ended' : 'same') + ' granted'],
+  ['Exit after start', 'started', shim('exit'), (p) => ended(p, 'exited', 'same') + ' granted'],
+  [
+    'A failure report after start',
+    'started',
+    shim('failed', { error: 'x' }),
+    (p) => ended(p, 'exited', 'started') + ' error=x granted'
+  ],
   [
     'Exit after start, CLI gone',
     'started',
     shim('exit'),
-    (p) => (visible(p) ? 'ended' : 'uncertain') + ' granted',
+    (p) => ended(p, 'exited', 'uncertain') + ' granted',
     { child: false }
   ],
-  ['A preparer fails', 'preparing', shim('failed', { error: 'x' }), 'ended granted', none, prep],
+  ['A preparer fails', 'preparing', shim('failed', { error: 'x' }), 'ended end=failed granted', none, prep],
+  ['A bound preparer fails', 'bound', shim('failed', { error: 'x' }), 'ended end=failed granted', none, prep],
+  // No CLI can have spawned, so a child named before the handoff is ignored.
+  [
+    'A child reported before the handoff',
+    'bound',
+    shim('exit', { child }),
+    'ended end=exited granted',
+    none,
+    prep
+  ],
   // Observations
-  ['A new boot ends a pending tab', 'pending', observe, 'ended', { boot: 'next' }],
-  ['A new boot ends a claim', 'claimed', observe, 'ended', { boot: 'next' }],
-  ['A new boot ends a started CLI', 'started', observe, 'ended', { boot: 'next' }],
-  ['A new boot ends an uncertain tab', 'uncertain', observe, 'ended', { boot: 'next' }],
+  ['A new boot ends a pending tab', 'pending', observe, 'ended end=boot', { boot: 'next' }],
+  ['A new boot ends a claim', 'claimed', observe, 'ended end=boot', { boot: 'next' }],
+  ['A new boot ends a bound claim', 'bound', observe, 'ended end=boot', { boot: 'next' }, prep],
+  ['A new boot ends a started CLI', 'started', observe, 'ended end=boot', { boot: 'next' }],
+  ['A new boot ends an uncertain tab', 'uncertain', observe, 'ended end=boot', { boot: 'next' }],
   ['A new boot leaves an ended attempt', 'ended', observe, 'same', { boot: 'next' }],
   [
     'The owner of a claim is gone',
     'claimed',
     observe,
-    (p) => (visible(p) ? 'ended' : 'uncertain'),
+    (p) => ended(p, 'owner-lost', 'uncertain'),
     { owner: false }
   ],
+  ['The owner of a preparer is gone', 'preparing', observe, 'ended end=owner-lost', { owner: false }, prep],
+  ['The owner of a bound claim is gone', 'bound', observe, 'ended end=owner-lost', { owner: false }, prep],
+  ['The owner is gone after the handoff', 'handed', observe, 'ended end=owner-lost', { owner: false }, prep],
   [
     'The shim is gone after start',
     'started',
     observe,
-    (p) => (p === 'claude' ? 'same' : 'ended'),
+    (p) => (p === 'claude' ? 'same' : 'ended end=exited'),
     { owner: false }
   ],
   [
     'The CLI is gone after start',
     'started',
     observe,
-    (p) => ({ claude: 'uncertain', codex: 'same', opencode: 'ended' })[p],
+    (p) => ({ claude: 'uncertain', codex: 'same', opencode: 'ended end=exited' })[p],
     { child: false }
   ],
-  ['A running CLI is gone', 'running', observe, 'ended', { owner: false, child: false }],
+  ['A running CLI is gone', 'running', observe, 'ended end=exited', { owner: false, child: false }],
   ['The provider shows the target', 'started', observe, 'started registered', { evidence: 'target' }],
   ['Another session before the target', 'started', observe, 'same', { evidence: 'released' }],
-  ['The running CLI switched away', 'running', observe, 'ended', { evidence: 'released' }],
+  ['The running CLI switched away', 'running', observe, 'ended end=switched', { evidence: 'released' }],
   ['An unknown probe changes nothing', 'running', observe, 'same', { evidence: 'unknown' }],
   ['Uncertain waits for Release', 'uncertain', observe, 'same', { owner: false, child: false }]
 ]
@@ -282,6 +359,9 @@ test('every launch transition, refusals included, matches the table for each pro
       assert.equal(out.reason, has('busy') ? busy(p, shape === 'running') : value('reason'), label)
       if (value('error')) assert.equal(out.attempt?.error, value('error'), label)
       if (value('checks')) assert.equal(checks.length, Number(value('checks')), label)
+      if (value('phase')) assert.equal(out.attempt && phase(out.attempt), value('phase'), label)
+      if (value('ready')) assert.equal(String(out.attempt?.ready), value('ready'), label)
+      assert.equal(out.attempt?.endReason, value('end'), label)
       const bound = e.type === 'report' ? e.report.sessionId : undefined
       assert.equal(out.rekey, has('rekey') ? bound : undefined, label)
       if (has('rekey')) assert.equal(out.attempt?.target.sessionId, bound, label)
@@ -407,6 +487,21 @@ test('every stored record shape decodes to its phase and new records read back u
       'claimed'
     ],
     [
+      'a bound claim waiting for the handoff',
+      { ...base, state: 'claimed', ready: false, target: newCodex({ name: 'n', sessionId: fresh.codex }) },
+      'bound'
+    ],
+    [
+      'a bound claim past the handoff',
+      { ...base, state: 'claimed', ready: true, target: newCodex({ name: 'n', sessionId: fresh.codex }) },
+      'claimed'
+    ],
+    [
+      'a preparing claim with its ready field',
+      { ...base, state: 'claimed', ready: false, target: newCodex({ name: 'n' }) },
+      'preparing'
+    ],
+    [
       'an unnamed Codex thread, which is not prepared',
       { ...base, state: 'claimed', target: newCodex({}) },
       'claimed'
@@ -431,6 +526,11 @@ test('every stored record shape decodes to its phase and new records read back u
     [
       'an ended tab with its error',
       { ...base, state: 'ended', error: 'x', target: openTarget('codex') },
+      'ended'
+    ],
+    [
+      'an ended tab with its reason',
+      { ...base, state: 'ended', endReason: 'owner-lost', target: openTarget('codex') },
       'ended'
     ],
     [
@@ -488,7 +588,8 @@ test('seeded interleavings keep the launch invariants after every step', (t) => 
 type Stored = { key: string; record: string; a: Attempt }
 // Drives the real store with random events: Open, Retry, Release, New, tab failures, shim reports from the
 // right tab and from duplicate or stale ones, process deaths, provider evidence, observations, timers, a
-// database reopen and a new boot. The invariants that hold today are checked after every step.
+// database reopen and a new boot. Invariants 1-7 are checked after every step, and every attempt that ends
+// gives its reason.
 function interleave(seed: number, tick: () => void) {
   const next = random(seed)
   const pick = <T,>(list: T[]) => list[Math.floor(next() * list.length)]
@@ -661,17 +762,19 @@ function interleave(seed: number, tick: () => void) {
         const a = tab && attempt(tab.token)
         if (!tab || !a) return
         const provider = a.target.provider
-        // Only IDs no other attempt holds: refusing a bind to a held ID is the next step's change.
+        // A fresh ID, a replay, an ID other attempts hold, the parent, or an invalid ID.
         const choice = next()
+        const held = [...targets.values()].filter((t) => t.provider === provider)
         const sessionId =
-          choice < 0.6
+          choice < 0.5
             ? id(provider)
-            : choice < 0.75 && a.target.sessionId
+            : choice < 0.65 && a.target.sessionId
               ? a.target.sessionId
-              : choice < 0.9
-                ? ids[provider]
-                : 'x'
-        if (sessionId === ids[provider] && !(a.target.mode === 'new' && a.target.fork)) return
+              : choice < 0.85
+                ? pick(held).sessionId
+                : choice < 0.95
+                  ? ids[provider]
+                  : 'x'
         const done = report(tab, 'bind', { sessionId })
         const bound = attempt(tab.token)!.target
         if (bound.sessionId) targets.set(provider + '/' + bound.sessionId, resume(provider, bound.sessionId))
@@ -811,6 +914,12 @@ function interleave(seed: number, tick: () => void) {
           assert.equal(now.a.state, 'pending', 'new attempts start pending ' + where)
           continue
         }
+        // Retry explains a superseded attempt. Every other end has its reason.
+        if (now.a.state !== was.a.state && !live(now.a))
+          assert.equal(!!now.a.endReason, now.a.state === 'ended', 'end reason ' + where)
+        // 1. A bind never rekeys an attempt to an ID another attempt is stored under.
+        if (now.key !== was.key)
+          for (const [other, r] of before) assert.ok(other === token || r.key !== now.key, '1 bind ' + where)
         // 2. Ended and superseded are terminal.
         if (!live(was.a)) assert.equal(now.record, was.record, '2 ' + where)
         // 3. After claim, a report from another tab changes nothing.
@@ -823,9 +932,12 @@ function interleave(seed: number, tick: () => void) {
             req.owner.start !== was.a.owner.start)
         )
           assert.equal(now.record, was.record, '3 ' + where)
-        // 4. A CLI starts only from a claim, and a claim of an unprepared target or a ready ran the check.
-        if (now.a.state === 'started' && was.a.state !== 'started')
-          assert.equal(was.a.state, 'claimed', '4 ' + where)
+        // 4. A CLI starts only from a claim past any handoff, and a claim of an unprepared target or a ready
+        // ran the check. Every prepared claim here is new, so each one records its handoff.
+        if (now.a.state === 'started' && was.a.state !== 'started') {
+          assert.equal(phase(was.a), 'claimed', '4 ' + where)
+          if (prepared(was.a.target)) assert.equal(was.a.ready, true, '4 handoff ' + where)
+        }
         if (req?.token === token && done.reply?.granted) {
           // A fresh Codex thread has no ID yet, so its check has nothing to probe.
           const claimedNow = req.event === 'claim' && was.a.state === 'pending' && !prepared(was.a.target)
@@ -846,7 +958,7 @@ function interleave(seed: number, tick: () => void) {
         // 6. Uncertain happens only where survivors are invisible, and only after spawning was allowed.
         if (now.a.state === 'uncertain' && was.a.state !== 'uncertain') {
           assert.equal(now.a.target.provider, 'claude', '6 ' + where)
-          assert.ok(['claimed', 'started'].includes(was.a.state), '6 ' + where)
+          assert.ok(['claimed', 'started'].includes(phase(was.a)), '6 ' + where)
         }
       }
       // 7. After a new boot, every attempt from an earlier boot has ended once observed.

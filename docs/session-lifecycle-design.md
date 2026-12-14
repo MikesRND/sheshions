@@ -91,8 +91,8 @@ Each adapter keeps today's two probes. A cheap one serves status, and a full one
 | pending, or claimed with an unprepared target | claim | The provider check passes | claimed (a replay is granted again) |
 | pending, or claimed with an unprepared target | claim | The provider check blocks | ended (`refused`) |
 | preparing, bound, started, running, or claimed after handoff | claim (replay) | | unchanged, granted |
-| preparing | bind(id) | Valid, not the parent, and no other live attempt holds `id` | bound, rekeyed to `id` |
-| preparing | bind(id) | Another live attempt holds `id` | refused |
+| preparing | bind(id) | Valid, not the parent, and no other attempt is stored under `id` | bound, rekeyed to `id` |
+| preparing | bind(id) | Another attempt is stored under `id`, live or ended | refused |
 | bound | bind(same id) | | bound (replay) |
 | bound, or claimed after handoff | ready | The provider check passes | claimed, `ready: true` |
 | bound, or claimed after handoff | ready | The provider check blocks | ended (`refused`) |
@@ -119,7 +119,7 @@ Each adapter keeps today's two probes. A cheap one serves status, and a full one
 
 ### Invariants
 
-1. At most one live attempt per (provider, session key). Open, Retry and bind enforce it, including when a new attempt binds to an ID another live attempt already holds. The tests check it.
+1. At most one live attempt per (provider, session key). Open, Retry and bind enforce it. A bind is refused when any other attempt is stored under its ID, ended ones included: a session the provider just created has none, and Open reads only the newest attempt under an ID, so a live attempt bound under a newer ended one would be hidden from it. The tests check it.
 2. `ended` and `superseded` are terminal.
 3. After claim, only the owning shim can move the attempt forward.
 4. A CLI is spawned only from `claimed`, and every way into `claimed` runs the provider check again: at claim for an unprepared target, at ready for a prepared one.
