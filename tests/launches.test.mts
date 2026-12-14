@@ -398,6 +398,29 @@ test('the server observes registration after startup while the browser is idle',
   }
 })
 
+test('a start report is stored before a registration read that fails', () => {
+  const { store, sessions, launch, report } = setup()
+  const token = launch()
+  report(token, 'claim')
+  const registered = store.observe.registered
+  store.observe.registered = () => {
+    throw Object.assign(Error('permission denied'), { code: 'EACCES' })
+  }
+  const started = { child, direct: true, pathFingerprint: 'path' }
+  assert.throws(() => report(token, 'started', started), /permission denied/)
+  const row = store.db.prepare('SELECT record FROM launches WHERE token=?').get(token)!
+  const stored = JSON.parse(String(row.record))
+  assert.deepEqual(
+    [stored.state, stored.child, stored.direct, stored.pathFingerprint],
+    ['started', child, true, 'path']
+  )
+  // Once the registration reads again, the stored child is the one observed.
+  store.observe.registered = registered
+  sessions.set(child.pid, target.sessionId)
+  assert.equal(store.status(target).registered, true)
+  assert.deepEqual(store.request(target), { reason: 'Claude is already open' })
+})
+
 test('Codex Open uses the same configured home as the catalog', () => {
   const codex = { ...target, provider: 'codex' as const }
   const tab = { PATH: '/bin', CODEX_HOME: '/other/profile' }
