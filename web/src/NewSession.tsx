@@ -6,6 +6,7 @@ import {
   providers,
   type SessionRow
 } from '../../shared/model.ts'
+import { outcome, progress, waiting } from './launch-status.ts'
 
 type LaunchRequest = {
   provider: Provider
@@ -61,26 +62,20 @@ export function NewSession({
           setPhase('editing')
           return
         }
-        if (result.state === 'pending' || result.state === 'claimed') {
-          if (++checks < 8) timer = setTimeout(check, 1000)
-          else {
+        if (waiting.includes(result.phase)) {
+          // A tab that never reaches the dashboard stays pending. Once a shim holds the launch, the
+          // dashboard ends it when that shim is gone, so the wait ends too.
+          if (result.phase !== 'pending' || ++checks < 8) {
+            setMessage(progress(result))
+            timer = setTimeout(check, 1000)
+          } else {
             setMessage('Startup is still unconfirmed. Check the tab or check this launch again.')
             setPhase('unconfirmed')
           }
           return
         }
         setPhase('finished')
-        if (result.error) {
-          const recovery =
-            request?.parentId && result.sessionId
-              ? ' If the child is listed, use Open on ' + result.sessionId + '.'
-              : ''
-          setMessage(result.error + recovery)
-        } else if (result.state === 'started')
-          setMessage('CLI started. The session appears after the provider records it.')
-        else if (result.state === 'ended')
-          setMessage('The launch has ended. Any recorded session appears on refresh.')
-        else setMessage('The launch could not be confirmed. Check Windows Terminal.')
+        setMessage(outcome(result, !!request?.parentId))
         void refresh()
       } catch {
         if (controller.signal.aborted) return

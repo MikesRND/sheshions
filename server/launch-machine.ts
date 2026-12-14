@@ -1,4 +1,4 @@
-import { validSessionId } from '../shared/model.ts'
+import { type EndReason, type LaunchPhase, validSessionId } from '../shared/model.ts'
 import type { Action, LaunchTarget, Target } from './launches.ts'
 import type { ProcessId } from './providers/claude/live.ts'
 
@@ -25,6 +25,10 @@ export type Attempt = {
   direct?: boolean
   error?: string
   pathFingerprint?: string
+  // A prepared claim is false until the handoff check passes. Records from before this field lack it.
+  ready?: boolean
+  // Every attempt ended since this field was added has one.
+  endReason?: EndReason
 }
 export type ShimRequest = {
   event: 'claim' | 'bind' | 'ready' | 'started' | 'failed' | 'exit'
@@ -38,20 +42,23 @@ export type ShimRequest = {
   pathFingerprint?: string
 }
 
-// The phase each stored record means. A prepared claim is preparing until it has a session ID.
-export type Phase =
-  | 'pending'
-  | 'preparing'
-  | 'claimed'
-  | 'started'
-  | 'running'
-  | 'uncertain'
-  | 'ended'
-  | 'superseded'
+// The phase each stored record means. A prepared claim is preparing until it has a session ID, then bound until
+// the handoff check passes.
+export type Phase = LaunchPhase
 export function phase(a: Attempt): Phase {
-  if (a.state === 'claimed') return prepared(a.target) && !a.target.sessionId ? 'preparing' : 'claimed'
+  if (a.state === 'claimed') {
+    if (!prepared(a.target)) return 'claimed'
+    if (!a.target.sessionId) return 'preparing'
+    // A bound record from before the ready field may already have passed the handoff, so it may spawn.
+    return a.ready === false ? 'bound' : 'claimed'
+  }
   if (a.state === 'started') return a.registered ? 'running' : 'started'
   return a.state
+}
+function end(a: Attempt, endReason: EndReason, error?: string): Attempt {
+  return error === undefined
+    ? { ...a, state: 'ended', endReason }
+    : { ...a, state: 'ended', endReason, error }
 }
 export function live(a: Attempt) {
   return a.state !== 'ended' && a.state !== 'superseded'
@@ -85,7 +92,8 @@ export type LaunchEvent =
   | { type: 'observe' }
   | { type: 'request'; action: Action; expected?: string; target: Target }
   | { type: 'tab-failed'; error: string }
-  | { type: 'report'; report: ShimRequest }
+  // For a bind, held says whether another attempt is already stored under the session ID it names.
+  | { type: 'report'; report: ShimRequest; held?: boolean }
 export type Outcome = {
   // The attempt after the event. It is the same object when nothing changed.
   attempt?: Attempt
@@ -105,24 +113,24 @@ export function step(a: Attempt | undefined, event: LaunchEvent, f: Facts): Outc
   if (!a) return {}
   if (event.type === 'observe') return { attempt: observe(a, f) }
   if (event.type === 'tab-failed')
-    return { attempt: a.state === 'pending' ? { ...a, state: 'ended', error: event.error } : a }
-  return report(a, event.report, f)
+    return { attempt: a.state === 'pending' ? end(a, 'tab-failed', event.error) : a }
+  return report(a, event.report, !!event.held, f)
 }
 
 function observe(a: Attempt, f: Facts): Attempt {
   const boot = a.owner?.boot ?? a.boot
-  if (boot && boot !== f.boot && live(a)) return { ...a, state: 'ended' }
+  if (boot && boot !== f.boot && live(a)) return end(a, 'boot')
   if (a.state === 'claimed' && a.owner && !f.alive(a.owner))
-    // The child may have started just before the owner lost its acknowledgement.
-    return { ...a, state: f.survivorsVisible ? 'ended' : 'uncertain' }
+    // After the handoff, the child may have started just before the owner lost its acknowledgement.
+    return phase(a) === 'claimed' && !f.survivorsVisible ? { ...a, state: 'uncertain' } : end(a, 'owner-lost')
   if (a.state !== 'started' || !a.child || !a.owner) return a
   const { owner, child } = a
   if (!f.watch.every((p) => f.alive(p === 'owner' ? owner : child)))
-    return { ...a, state: f.survivorsVisible || a.registered || a.direct ? 'ended' : 'uncertain' }
+    return f.survivorsVisible || a.registered || a.direct ? end(a, 'exited') : { ...a, state: 'uncertain' }
   const evidence = f.evidence(a)
   if (evidence === 'target' && !a.registered) return { ...a, registered: true }
   // Claude's provisional ID, or Codex before it takes its lock, is not a switch.
-  if (evidence === 'released' && a.registered) return { ...a, state: 'ended' }
+  if (evidence === 'released' && a.registered) return end(a, 'switched')
   return a
 }
 
@@ -144,7 +152,7 @@ function request(
 ) {
   if (action === 'release')
     return {
-      attempt: a && a.id === expected && a.state === 'uncertain' ? { ...a, state: 'ended' as const } : a
+      attempt: a && a.id === expected && a.state === 'uncertain' ? end(a, 'released') : a
     }
   if (action === 'retry' && (!a || a.id !== expected || a.state !== 'pending')) return { attempt: a }
   if (action === 'open' && a?.state === 'started') return { attempt: a, reason: busy(a) }
@@ -154,7 +162,7 @@ function request(
   return { attempt: action === 'retry' && a ? { ...a, state: 'superseded' as const } : a, create: true }
 }
 
-function report(stored: Attempt, req: ShimRequest, f: Facts): Outcome {
+function report(stored: Attempt, req: ShimRequest, held: boolean, f: Facts): Outcome {
   const refused = { attempt: stored, granted: false }
   if (!req.claim || !req.owner || !f.alive(req.owner)) return refused
   let a = stored
@@ -162,6 +170,8 @@ function report(stored: Attempt, req: ShimRequest, f: Facts): Outcome {
     const observed = observe(a, f)
     if (observed !== a) return { attempt: observed, granted: false }
     a = { ...a, state: 'claimed', owner: req.owner, claim: req.claim }
+    // A prepared claim may not spawn until the handoff check passes.
+    if (prepared(a.target)) a.ready = false
   }
   if (
     (a.state !== 'claimed' && a.state !== 'started') ||
@@ -182,9 +192,12 @@ function report(stored: Attempt, req: ShimRequest, f: Facts): Outcome {
     )
       return refused
     if (target.sessionId) return { attempt: a, granted: target.sessionId === req.sessionId }
+    // A session the provider just created has no attempts yet. An ID that has one is not that session, and
+    // binding to it could reserve the session twice.
+    if (held) return refused
     // Keep the exact child reserved across the handoff to the interactive CLI.
     return {
-      attempt: { ...a, target: { ...target, sessionId: req.sessionId } },
+      attempt: { ...a, ready: false, target: { ...target, sessionId: req.sessionId } },
       granted: true,
       rekey: req.sessionId
     }
@@ -195,13 +208,17 @@ function report(stored: Attempt, req: ShimRequest, f: Facts): Outcome {
     if (a.state === 'claimed') {
       // The preparer's own writer lock is expected until it reports ready.
       const reason = preparing && req.event === 'claim' ? undefined : f.check(a.target, 'Open')
-      if (reason) return { attempt: { ...a, state: 'ended', error: reason }, granted: false }
+      if (reason) return { attempt: end(a, 'refused', reason), granted: false }
+      if (req.event === 'ready' && a.ready !== true) a = { ...a, ready: true }
     }
     return { attempt: a, granted: true, target: a.target }
   }
   if (req.event !== 'started' && req.event !== 'exit' && req.event !== 'failed') return refused
+  // A CLI may spawn only after the handoff, so a start before it is refused.
+  const spawnable = phase(a) === 'claimed'
+  if (req.event === 'started' && a.state === 'claimed' && !spawnable) return refused
   // Exit can be the first delivered report about this child after an interrupted start report.
-  if (req.child && a.state === 'claimed') {
+  if (req.child && spawnable) {
     a = {
       ...a,
       child: req.child,
@@ -213,9 +230,9 @@ function report(stored: Attempt, req: ShimRequest, f: Facts): Outcome {
   }
   if (req.event === 'started') return { attempt: a, granted: a.state === 'started' }
   if (a.state === 'started' && a.child && !f.survivorsVisible) a = observe(a, f)
-  else if (req.event === 'exit' && a.state === 'claimed' && !f.survivorsVisible)
-    a = { ...a, state: 'uncertain' }
-  else a = { ...a, state: 'ended' }
+  else if (a.state === 'started') a = end(a, 'exited')
+  else if (req.event === 'exit' && spawnable && !f.survivorsVisible) a = { ...a, state: 'uncertain' }
+  else a = end(a, req.event === 'exit' ? 'exited' : 'failed')
   if (req.error) a = { ...a, error: req.error }
   return { attempt: a, granted: true }
 }

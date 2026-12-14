@@ -40,6 +40,28 @@ export type Session = {
 }
 export type DiscoveredSession = Omit<Session, 'project' | 'directoryExists'> & { originalRoot?: string }
 export type LaunchState = 'none' | 'pending' | 'claimed' | 'started' | 'uncertain' | 'ended' | 'superseded'
+// What a launch attempt is doing. A prepared New or Fork is preparing until the provider creates the session, and
+// bound until the dashboard confirms the handoff to the CLI.
+export type LaunchPhase =
+  | 'pending'
+  | 'preparing'
+  | 'bound'
+  | 'claimed'
+  | 'started'
+  | 'running'
+  | 'uncertain'
+  | 'ended'
+  | 'superseded'
+// Why an attempt ended. Retry supersedes an attempt instead, which needs no reason.
+export type EndReason =
+  | 'tab-failed'
+  | 'refused'
+  | 'failed'
+  | 'exited'
+  | 'switched'
+  | 'owner-lost'
+  | 'boot'
+  | 'released'
 export type SessionRow = Session & {
   deleteRevision?: string
   launch?: { id?: string; state: LaunchState; error?: string }

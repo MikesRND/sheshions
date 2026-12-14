@@ -205,7 +205,13 @@ export class Launches {
       .all(target.provider, target.sessionId)
     for (const row of forks) {
       const fork = phase(this.reconcile(decode(row.record)))
-      if (fork === 'pending' || fork === 'preparing' || fork === 'claimed' || fork === 'started')
+      if (
+        fork === 'pending' ||
+        fork === 'preparing' ||
+        fork === 'bound' ||
+        fork === 'claimed' ||
+        fork === 'started'
+      )
         return 'A fork is starting from this session. Wait for it to finish starting.'
     }
     return this.facts(target.provider).check(target, 'Delete')
@@ -226,17 +232,20 @@ export class Launches {
       )
     }
   }
-  // Synchronous under one server. Commit the reservation before calling Windows Terminal.
-  request(target: Target, action: Action = 'open', expected?: string): { token?: string; reason?: string } {
+  private transaction<T>(f: () => T): T {
     this.db.exec('BEGIN IMMEDIATE')
     try {
-      const result = this.reserve(target, action, expected)
+      const result = f()
       this.db.exec('COMMIT')
       return result
     } catch (e) {
       this.db.exec('ROLLBACK')
       throw e
     }
+  }
+  // Synchronous under one server. Commit the reservation before calling Windows Terminal.
+  request(target: Target, action: Action = 'open', expected?: string): { token?: string; reason?: string } {
+    return this.transaction(() => this.reserve(target, action, expected))
   }
   private reserve(target: Target, action: Action, expected?: string) {
     const outcome = this.apply(
@@ -258,6 +267,8 @@ export class Launches {
     const a = this.reconcile(decode(row.record))
     return {
       state: a.state,
+      phase: phase(a),
+      endReason: a.endReason,
       error: a.error,
       directory: a.target.cwd,
       provider: a.target.provider,
@@ -288,9 +299,12 @@ export class Launches {
     if (row) return decode(row.record)
   }
   report(req: ShimRequest): { granted: boolean; target?: LaunchTarget } {
-    const a = this.byToken(req.token)
-    if (!a) return { granted: false }
-    const outcome = this.apply(a, { type: 'report', report: req }, a.target.provider)
+    // A bind checks for another holder of its ID and rekeys in one transaction.
+    const outcome =
+      req.event === 'bind'
+        ? this.transaction(() => this.bind(req))
+        : this.deliver(req, this.byToken(req.token))
+    if (!outcome) return { granted: false }
     if (outcome.observe) {
       // The start is already stored, so a probe that throws here still leaves the child reserved.
       const observed = this.reconcile(outcome.attempt!)
@@ -309,5 +323,19 @@ export class Launches {
     return outcome.target
       ? { granted: !!outcome.granted, target: outcome.target }
       : { granted: !!outcome.granted }
+  }
+  private deliver(req: ShimRequest, a: Attempt | undefined, held?: boolean) {
+    if (a) return this.apply(a, { type: 'report', report: req, held }, a.target.provider)
+  }
+  private bind(req: ShimRequest) {
+    const a = this.byToken(req.token)
+    // Any other attempt counts, ended ones too. Open reads only the newest attempt under an ID, so an
+    // older attempt bound under a newer ended one would be hidden from it.
+    const held =
+      !!a &&
+      !!this.db
+        .prepare('SELECT 1 FROM launches WHERE provider=? AND session_id=? AND token<>? LIMIT 1')
+        .get(a.target.provider, req.sessionId ?? '', a.token)
+    return this.deliver(req, a, held)
   }
 }
