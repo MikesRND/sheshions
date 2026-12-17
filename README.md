@@ -34,6 +34,14 @@ Enter an optional **Session name** to set the conversation’s title in the prov
 - If a working directory has moved, choose a project or enter an existing absolute WSL path. Select **Open here** to confirm that checkout. You can save the replacement for future opens.
 - To permanently delete a local conversation, close its terminal, select its title, choose **Delete session…**, and confirm **Delete permanently**. Each deletion applies to one session. Its forks stay available. opencode also deletes the session’s subagent sessions, so Delete is blocked while any of them is open or if they cannot be listed. For a continuation, expand **parts** to choose which part to delete.
 
+## Search conversations
+
+Press `/` and type to filter session names, projects, paths and IDs. Press **Enter** or choose **Search conversations** to find the exact text in user and assistant messages, including parts of filenames, commands and identifiers. Searches ignore ASCII case. Try `--read-only` or `launch-machine.ts`. Spaces and punctuation are literal.
+
+The first search builds a local, in-memory SQLite index in a worker. It can take a while on a large archive. Later searches check for changes. Tool output and reasoning blocks are excluded. Stopping the dashboard discards the index. An unavailable conversation is skipped, and the dashboard reports how many it couldn't read.
+
+Each match shows an excerpt from the latest matching message. Existing filters still apply. If a confirmed fork only matches in history it shares with a visible parent, only the parent counts as a match. Matching continuations expand so you can open the right part. **Refresh** repeats the current search. Edit the query or press **Esc** in the field to return to instant filtering, or choose **Back to sessions** to clear the search.
+
 ## Read-only access and local data
 
 Run `npm start -- --read-only` to browse with launching, renaming, and deletion disabled. To print the inventory as JSON, including session titles, saved aliases, and directories, run `node server/main.ts --list`.

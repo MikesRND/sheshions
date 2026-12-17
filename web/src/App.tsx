@@ -13,7 +13,8 @@ import { NewSession } from './NewSession.tsx'
 import { ProjectSidebar } from './ProjectSidebar.tsx'
 import { RenameSession } from './RenameSession.tsx'
 import { groupLimit, projectSections, type Section, timeline } from './sections.ts'
-import { keyOf, projectName, sessionTree, type TreeEntry } from './tree.ts'
+import { conversationMatches, keyOf, projectName, sessionTree, type TreeEntry } from './tree.ts'
+import { useConversationSearch } from './useConversationSearch.ts'
 import { type View, ViewBar } from './ViewBar.tsx'
 import './style.css'
 
@@ -104,6 +105,7 @@ function App() {
     }
   }, [view, openGroups])
   const [query, setQuery] = useState('')
+  const conversations = useConversationSearch(data)
   const [detail, setDetail] = useState('')
   const [expanded, setExpanded] = useState(new Set<string>())
   const [busy, setBusy] = useState('')
@@ -153,9 +155,12 @@ function App() {
   const projects = new Map<string | null, number>()
   for (const s of rows) projects.set(s.project, (projects.get(s.project) ?? 0) + 1)
   const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean)
-  const filtered = rows.filter((s) => {
-    if ((project !== undefined && s.project !== project) || (provider !== 'all' && s.provider !== provider))
-      return false
+  const eligible = rows.filter(
+    (s) => (project === undefined || s.project === project) && (provider === 'all' || s.provider === provider)
+  )
+  const excerpts = conversationMatches(eligible, conversations.results?.hits ?? [])
+  const filtered = eligible.filter((s) => {
+    if (conversations.active) return excerpts.has(keyOf(s))
     const corpus = [s.alias, s.title, s.provider, s.project ?? 'Unresolved', s.cwd, s.id]
       .join(' ')
       .toLowerCase()
@@ -164,7 +169,9 @@ function App() {
   // A selected project uses the grouped layout with its heading. All sessions follows the chosen view.
   const grouped = project !== undefined || view === 'projects'
   const columns = 6
-  const groups = sessionTree(data?.sessions ?? [], new Set(filtered.map(keyOf)), expanded, {
+  // Always expose the actual matching part during a conversation search.
+  const openParts = conversations.active ? new Set(data?.sessions.map(keyOf)) : expanded
+  const groups = sessionTree(data?.sessions ?? [], new Set(filtered.map(keyOf)), openParts, {
     project,
     byProject: view === 'projects'
   })
@@ -288,6 +295,7 @@ function App() {
     heading?: string | null
   ) {
     const key = keyOf(s),
+      excerpt = excerpts.get(key),
       label = stateLabel(s),
       extra = extraAction(s),
       message = (notice.row === key && notice.text) || s.launch?.error
@@ -315,7 +323,7 @@ function App() {
                   ↳
                 </span>
               )}
-              {parts > 1 && (!part || part === 1) && (
+              {!conversations.active && parts > 1 && (!part || part === 1) && (
                 <button
                   type="button"
                   className="parts"
@@ -333,7 +341,7 @@ function App() {
               >
                 <span className={'provider compact ' + s.provider}>{providerName(s)}</span>
                 {relation && relation !== 'Subagent' && <small className="relation">{relation}</small>}
-                {part && (
+                {part && parts > 1 && (
                   <small>
                     {part}/{parts}
                   </small>
@@ -348,6 +356,13 @@ function App() {
                 )}
               </button>
             </div>
+            {excerpt && (
+              <p className="excerpt">
+                <span>{excerpt.role === 'user' ? 'You' : providerName(s)}</span> {excerpt.before}
+                <mark>{excerpt.match}</mark>
+                {excerpt.after}
+              </p>
+            )}
           </td>
           <td className="col-provider">
             <span className={'provider ' + s.provider}>{providerName(s)}</span>
@@ -598,17 +613,63 @@ function App() {
           />
         )}
         <div className="tools">
-          <label className="search">
-            <span aria-hidden="true">⌕</span>
-            <input
-              ref={search}
-              aria-label="Search sessions"
-              placeholder="Search sessions, projects, or IDs"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-            <kbd>/</kbd>
-          </label>
+          <search>
+            <form
+              className="search"
+              onSubmit={(e) => {
+                e.preventDefault()
+                if (!conversations.pending) conversations.submit(query)
+              }}
+            >
+              <span aria-hidden="true">⌕</span>
+              <input
+                ref={search}
+                aria-label="Search sessions"
+                placeholder="Search sessions, projects, IDs or messages"
+                value={query}
+                onChange={(e) => {
+                  conversations.clear()
+                  setQuery(e.target.value)
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    if (!conversations.active) setQuery('')
+                    conversations.clear()
+                  }
+                }}
+              />
+              {query.trim() ? (
+                conversations.active && !conversations.error ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      conversations.clear()
+                      setQuery('')
+                      search.current?.focus()
+                    }}
+                  >
+                    Back to sessions
+                  </button>
+                ) : (
+                  <button type="submit" disabled={!data}>
+                    Search conversations
+                  </button>
+                )
+              ) : (
+                <kbd>/</kbd>
+              )}
+            </form>
+          </search>
+          {conversations.active && (
+            <p className="search-status" role="status">
+              {conversations.pending
+                ? 'Searching local conversations…'
+                : conversations.error ||
+                  `${filtered.length} matching ${filtered.length === 1 ? 'session' : 'sessions'} in this view`}
+              {!!conversations.results?.skipped &&
+                ` · Unreadable conversations: ${conversations.results.skipped}`}
+            </p>
+          )}
           <ViewBar
             view={view}
             project={project}
@@ -683,7 +744,13 @@ function App() {
             {!data.canRename && 'Read-only view. '}Terminal launching is unavailable in this dashboard.
           </p>
         )}
-        {data && !sections.length && <p className="empty">No sessions match this view.</p>}
+        {data && !sections.length && !conversations.pending && !conversations.error && (
+          <p className="empty">
+            {conversations.active
+              ? 'No matching messages. Try a shorter phrase or change your filters.'
+              : 'No sessions match this view.'}
+          </p>
+        )}
         {!!sections.length && (
           <div className="sessions-wrap">
             <table className={grouped ? 'sessions grouped' : 'sessions'}>
