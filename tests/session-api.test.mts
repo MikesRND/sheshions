@@ -59,6 +59,16 @@ function setup(
       canRename,
       canDelete: canRename,
       catalog: {
+        search: async (query) => ({
+          hits: rows.map((s) => ({
+            key: s.provider + '/' + s.id,
+            role: 'user' as const,
+            before: '',
+            match: query,
+            after: ''
+          })),
+          skipped: 0
+        }),
         deletedWith: () => [],
         async deleteSession(session) {
           const result = (await onDelete?.(session)) ?? 'removed'
@@ -211,6 +221,11 @@ test('a pending Delete excludes conflicting actions and releases the session aft
   const first = remove()
   await entered
   try {
+    const results = await f.request('POST', '/api/search', { query: 'private' })
+    assert.deepEqual(
+      results.value.hits.map((h: { key: string }) => h.key),
+      ['claude/' + id]
+    )
     assert.equal((await remove()).status, 409)
     assert.equal((await f.request('POST', '/api/open', input)).status, 409)
     assert.equal((await f.request('POST', '/api/alias', { ...input, alias: 'Changing' })).status, 409)
@@ -645,4 +660,17 @@ test('recovery validates typed directories and resolves the Claude transcript en
     f.guards.db.close()
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('conversation search requires local POST headers, validates input and works read-only', async (t) => {
+  const f = setup(undefined, false, false)
+  t.after(() => f.guards.db.close())
+  const post = (query: unknown) => f.request('POST', '/api/search', { query })
+  assert.equal((await f.request('GET', '/api/search')).status, 404)
+  assert.equal((await f.request('POST', '/api/search', { query: 'hello' }, false)).status, 403)
+  for (const q of [undefined, 1, '  ', 'test\0', 'x'.repeat(201)]) assert.equal((await post(q)).status, 400)
+  const response = await post('  is it here? ')
+  assert.equal(response.status, 200)
+  assert.equal(response.value.hits[0].match, 'is it here?')
+  assert.equal(response.value.hits.length, 2)
 })

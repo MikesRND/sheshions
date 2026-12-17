@@ -87,3 +87,14 @@ export function isProvider(value: unknown): value is Provider {
 export function validSessionId(provider: Provider, id: unknown): id is string {
   return typeof id === 'string' && (provider === 'opencode' ? opencodeId : uuid).test(id)
 }
+
+export const maxSearchLength = 200
+export type ConversationHit = {
+  key: string
+  role: 'user' | 'assistant'
+  before: string
+  match: string
+  after: string
+  inheritedFrom?: string
+}
+export type SearchResults = { hits: ConversationHit[]; skipped: number }

@@ -1467,6 +1467,7 @@ test('the API accepts opencode IDs only for opencode sessions and launches its C
       canRename: true,
       canDelete: true,
       catalog: {
+        search: async () => ({ hits: [], skipped: 0 }),
         refresh: async () => ({ sessions: [row], errors: [], scannedAt: 1 }),
         find: (p, id) => (p === row.provider && id === row.id ? row : undefined),
         projectFor: (d) => d,
