@@ -2,7 +2,14 @@ import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { basename } from 'node:path'
 import type { DeleteScope, Provider, Session, SessionList } from '../shared/model.ts'
-import { aliasMaxLength, isProvider, providerNames, uuid, validSessionId } from '../shared/model.ts'
+import {
+  aliasMaxLength,
+  isProvider,
+  maxSearchLength,
+  providerNames,
+  uuid,
+  validSessionId
+} from '../shared/model.ts'
 import { deleteRevision } from './delete.ts'
 import { body } from './http.ts'
 import type { Catalog, Deletion } from './inventory.ts'
@@ -12,7 +19,14 @@ import type { Action, Launches, LaunchTarget, NewTarget, Target } from './launch
 type Services = {
   catalog: Pick<
     Catalog,
-    'refresh' | 'find' | 'projectFor' | 'rememberDirectory' | 'setAlias' | 'deleteSession' | 'deletedWith'
+    | 'refresh'
+    | 'search'
+    | 'find'
+    | 'projectFor'
+    | 'rememberDirectory'
+    | 'setAlias'
+    | 'deleteSession'
+    | 'deletedWith'
   >
   launches: Launches
   canLaunch: boolean
@@ -70,16 +84,36 @@ export function sessionApi(services: Services) {
         }
         return json(res, 200, list)
       }
+      const search = req.url === '/api/search'
       const rename = req.url === '/api/alias'
       const remove = req.url === '/api/delete'
       const scope = req.url === '/api/delete-scope'
       const fork = req.url === '/api/fork'
       const create = req.url === '/api/new' || fork
-      if (req.method !== 'POST' || (!create && !rename && !remove && !scope && req.url !== '/api/open'))
+      if (
+        req.method !== 'POST' ||
+        (!search && !create && !rename && !remove && !scope && req.url !== '/api/open')
+      )
         return json(res, 404, { error: 'Unknown endpoint' })
       if (req.headers.origin !== 'http://' + host || req.headers['x-sheshions'] !== '1')
         return json(res, 403, { error: 'Invalid origin or request header' })
       const input = await body(req)
+      if (search) {
+        const term = typeof input?.query === 'string' ? input.query.trim() : ''
+        if (!term || term.length > maxSearchLength || term.includes('\0'))
+          return json(res, 400, {
+            error: `Enter 1 to ${maxSearchLength} characters to search conversations.`
+          })
+        try {
+          const { hits, skipped } = await catalog.search(term)
+          return json(res, 200, {
+            skipped,
+            hits: hits.filter(({ key }) => !deleting.has(key))
+          })
+        } catch {
+          return json(res, 503, { error: 'Conversation search was interrupted. Try again.' })
+        }
+      }
       if (create) {
         if (!services.canLaunch)
           return json(res, 409, { error: 'Terminal launching is unavailable in this dashboard.' })

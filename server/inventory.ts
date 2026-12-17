@@ -11,6 +11,7 @@ import { loadForkParents, resolveLineage } from './forest.ts'
 import { scanClaude } from './providers/claude/scan.ts'
 import { scanCodex, threadRecorded } from './providers/codex/db.ts'
 import { scanOpencode, sessionDescendants, sessionRecorded } from './providers/opencode/scan.ts'
+import { ConversationSearch } from './search.ts'
 
 // opencode is the path of its SQLite database.
 export type ScanPaths = {
@@ -148,9 +149,11 @@ export function scanInWorker(paths: ScanPaths): Promise<Inventory> {
 export class Catalog {
   private last?: Inventory
   private pending?: Promise<Inventory>
+  private searchIndex: ConversationSearch
   private paths: ScanPaths
   private scan: (paths: ScanPaths) => Promise<Inventory>
   constructor(paths: ScanPaths, scan = scanInWorker) {
+    this.searchIndex = new ConversationSearch(paths)
     this.paths = paths
     this.scan = scan
   }
@@ -165,6 +168,16 @@ export class Catalog {
         this.pending = undefined
       })
     return this.pending
+  }
+  async search(term: string) {
+    const snapshot = this.last ?? (await this.refresh())
+    const results = await this.searchIndex.query(snapshot.sessions, term)
+    // Refresh may have removed sessions while the worker was reading transcripts.
+    if (snapshot !== this.last) {
+      const current = new Set(this.last?.sessions.map((s) => s.provider + '/' + s.id))
+      results.hits = results.hits.filter((hit) => current.has(hit.key))
+    }
+    return results
   }
   find(provider: string, id: string) {
     return this.last?.sessions.find((s) => s.provider === provider && s.id === id)
@@ -197,6 +210,7 @@ export class Catalog {
         const result = s.provider === session.provider ? results.get(s.id) : undefined
         return !result || result === 'present'
       })
+    this.searchIndex.clear()
     return { results: Object.fromEntries(results), error }
   }
   // Reads a covered session back from opencode's database, Codex's newest state database or the Claude transcript.
