@@ -99,14 +99,18 @@ export function sessionRecorded(database: string, id: string) {
   if (!statSync(database, { throwIfNoEntry: false })) return false
   const db = open(database)
   try {
-    const { v1, v2, pending, doubt } = sessionTables(db)
-    if (v2 && db.prepare('SELECT 1 FROM session_v2 WHERE id=?').get(id)) return true
-    if (!v1 || !db.prepare('SELECT 1 FROM session WHERE id=?').get(id)) return false
-    if (doubt) throw Error(doubt)
-    return pending(id)
+    return !!sessionTable(db, id)
   } finally {
     db.close()
   }
+}
+
+export function sessionTable(db: DatabaseSync, id: string): Table | undefined {
+  const { v1, v2, pending, doubt } = sessionTables(db)
+  if (v2 && db.prepare('SELECT 1 FROM session_v2 WHERE id=?').get(id)) return 'session_v2'
+  if (!v1 || !db.prepare('SELECT 1 FROM session WHERE id=?').get(id)) return undefined
+  if (doubt) throw Error(doubt)
+  return pending(id) ? 'session' : undefined
 }
 
 // opencode session delete also removes every parent_id descendant of the session. Deletion must know

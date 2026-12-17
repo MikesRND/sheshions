@@ -45,7 +45,6 @@ export async function scanCodex(home: string, errors: string[]): Promise<Discove
   const name = newestState(files)
   if (!name) return []
   const result: DiscoveredSession[] = []
-  const paths = new Map<string, string>()
   const db = new DatabaseSync(join(home, name), { readOnly: true })
   try {
     const columns = new Set(
@@ -91,12 +90,12 @@ export async function scanCodex(home: string, errors: string[]): Promise<Discove
         }
       }
       if (row.thread_source === 'guardian_review' || subagent?.other === 'guardian') continue
-      paths.set(row.id, row.rollout_path)
       const label = [row.name, row.title, row.first_user_message].find(
         (v) => typeof v === 'string' && v.trim()
       )
       result.push({
         provider: 'codex',
+        transcriptPath: row.rollout_path,
         id: row.id,
         firstActivity: Number(row.created_at_ms ?? Number(row.created_at ?? 0) * 1000) || undefined,
         attachedTo:
@@ -135,7 +134,7 @@ export async function scanCodex(home: string, errors: string[]): Promise<Discove
     try {
       row.evidence = [
         ...(row.evidence ?? []),
-        ...(await rolloutParents(paths.get(row.id)!, row.id, row.agent))
+        ...(await rolloutParents(row.transcriptPath!, row.id, row.agent))
       ]
     } catch (e) {
       errors.push('Could not read rollout header for ' + row.id + ': ' + e)
