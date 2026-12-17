@@ -777,3 +777,48 @@ footer {
     flex-wrap: wrap;
   }
 }
+
+.search button {
+  flex: none;
+  color: #24543e;
+  background: #edf4ec;
+  border-color: #d4e1d3;
+  font-size: 13px;
+}
+.search button:hover {
+  background: #e2ebe1;
+}
+.search-status {
+  margin: 9px 0 0;
+  color: #526457;
+  font-size: 13px;
+}
+.excerpt {
+  font-size: 13px;
+  line-height: 1.5;
+  color: #46574c;
+  margin: 4px 0 2px;
+  overflow-wrap: anywhere;
+}
+.excerpt span {
+  font-weight: 600;
+  color: #244c3b;
+  margin-right: 4px;
+}
+.excerpt mark {
+  color: #352e12;
+  background: #ffedaa;
+  border-radius: 2px;
+}
+@media (max-width: 480px) {
+  .search {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .search input {
+    flex: 1 1 70%;
+  }
+  .search button {
+    width: 100%;
+  }
+}

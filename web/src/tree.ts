@@ -1,4 +1,4 @@
-import type { SessionRow } from '../../shared/model.ts'
+import type { ConversationHit, SessionRow } from '../../shared/model.ts'
 
 export const keyOf = (s: SessionRow) => s.provider + '/' + s.id
 export const projectName = (path: string | null) =>
@@ -18,6 +18,14 @@ export type TreeEntry = {
 export type TreeFamily = { newest: number; entries: TreeEntry[]; sessions: SessionRow[] }
 // A group without a project is the single timeline across all projects.
 export type TreeGroup = { project?: string | null; families: TreeFamily[] }
+
+// Deduplicate only after visibility and project filters. A hidden parent must never
+// swallow the only visible copy of a matching message.
+export function conversationMatches(rows: SessionRow[], hits: ConversationHit[]) {
+  const visible = new Set(rows.map(keyOf))
+  const matches = new Map(hits.filter((hit) => visible.has(hit.key)).map((hit) => [hit.key, hit]))
+  return new Map([...matches].filter(([, hit]) => !hit.inheritedFrom || !matches.has(hit.inheritedFrom)))
+}
 
 function compareProjects(a: string | null, b: string | null) {
   if (a === null || b === null) return (a === null ? 1 : 0) - (b === null ? 1 : 0)

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { resolveLineage } from '../server/forest.ts'
 import type { Lineage, Session } from '../shared/model.ts'
-import { keyOf, sessionTree } from '../web/src/tree.ts'
+import { conversationMatches, keyOf, sessionTree } from '../web/src/tree.ts'
 
 function row(n: number, provider: Session['provider'] = 'claude'): Session {
   const id = 'aaaaaaaa-aaaa-4aaa-8aaa-' + String(n).padStart(12, '0')
@@ -227,4 +227,22 @@ test('a fork made in another project stays under its root project and keeps its 
   assert.deepEqual(titles(sessionTree(sessions, matching, new Set(), { project: '/b' })), [
     ['/b', [['1*', '2']]]
   ])
+})
+
+test('conversation search retains inherited excerpts when their matching parent is filtered out', () => {
+  const parent = row(1),
+    fork = row(2),
+    other = row(3)
+  const hit = { key: keyOf(parent), role: 'user' as const, before: '', match: 'phrase', after: '' }
+  const hits = [
+    hit,
+    { ...hit, key: keyOf(fork), inheritedFrom: keyOf(parent) },
+    { ...hit, key: keyOf(other) }
+  ]
+  assert.deepEqual(
+    [...conversationMatches([parent, fork, other], hits).keys()],
+    [keyOf(parent), keyOf(other)]
+  )
+  assert.deepEqual([...conversationMatches([fork], hits).keys()], [keyOf(fork)])
+  assert.deepEqual([...conversationMatches([parent, fork], hits.slice(1)).keys()], [keyOf(fork)])
 })
